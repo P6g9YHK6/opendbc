@@ -33,6 +33,7 @@
 #define SAFETY_HYUNDAI_CANFD 28U
 #define SAFETY_RIVIAN 33U
 #define SAFETY_VOLKSWAGEN_MEB 34U
+#define SAFETY_TESLA_LEGACY 39U
 
 // Safety modes available only in debug builds
 #ifdef ALLOW_DEBUG
@@ -348,6 +349,11 @@ typedef struct {
   bool tesla_autopark;
   bool tesla_autopark_prev;
 
+  // sunnypilot: Tesla Model S/X HW1-HW3 (tesla_legacy)
+  bool tesla_legacy_stock_aeb;
+  bool tesla_legacy_stock_lkas;
+  bool tesla_legacy_stock_lkas_prev;
+
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
@@ -401,6 +407,15 @@ typedef struct {
   bool subaru_pg_reversed_driver_torque;
 
   bool tesla_longitudinal;
+
+  // sunnypilot: Tesla Model S/X HW1-HW3 (tesla_legacy)
+  bool tesla_legacy_external_panda;
+  bool tesla_legacy_hw1;
+  bool tesla_legacy_hw2;
+  bool tesla_legacy_hw3;
+  uint32_t tesla_legacy_chassis_bus;
+  uint32_t tesla_legacy_das_control_msg;
+  uint32_t tesla_legacy_di_torque1_msg;
 
   bool toyota_secoc;
   bool toyota_alt_brake;
