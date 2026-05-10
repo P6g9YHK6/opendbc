@@ -35,6 +35,7 @@ class TeslaCarDocsHW4(CarDocs):
   car_parts: CarParts = field(default_factory=CarParts.common([CarHarness.tesla_b]))
   footnotes: list[Enum] = field(default_factory=lambda: [Footnote.HW_TYPE, Footnote.SETUP])
 
+
 @dataclass
 class TeslaCarHW4ModelSXDocs(TeslaCarDocsHW4):
   support_type: SupportType = SupportType.COMMUNITY
@@ -89,7 +90,7 @@ class CAR(Platforms):
     },
   )
   TESLA_MODEL_S = TeslaPlatformConfig(
-    [TeslaCarHW4ModelSXDocs("Tesla Model S (with HW4) 2024")],
+    [TeslaCarDocsHW4("Tesla Model S (with HW4) 2024")],
     CarSpecs(wheelbase=2.960, steerRatio=12.0),
   )
   TESLA_MODEL_S_HW1 = TeslaPlatformConfig(
@@ -131,7 +132,19 @@ FW_QUERY_CONFIG = FwQueryConfig(
       [StdQueries.TESTER_PRESENT_REQUEST, StdQueries.SUPPLIER_SOFTWARE_VERSION_REQUEST],
       [StdQueries.TESTER_PRESENT_RESPONSE, StdQueries.SUPPLIER_SOFTWARE_VERSION_RESPONSE],
       bus=0,
-    )
+    ),
+    Request(
+      [StdQueries.TESTER_PRESENT_REQUEST, StdQueries.UDS_VERSION_REQUEST],
+      [StdQueries.TESTER_PRESENT_RESPONSE, StdQueries.UDS_VERSION_RESPONSE],
+      rx_offset=0x08,
+      bus=0,
+    ),
+    Request(
+      [StdQueries.TESTER_PRESENT_REQUEST, StdQueries.MANUFACTURER_SOFTWARE_VERSION_REQUEST],
+      [StdQueries.TESTER_PRESENT_RESPONSE, StdQueries.MANUFACTURER_SOFTWARE_VERSION_RESPONSE],
+      rx_offset=0x08,
+      bus=0,
+    ),
   ]
 )
 
