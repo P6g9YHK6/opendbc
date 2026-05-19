@@ -30,7 +30,10 @@ class TeslaCANRaven:
 
   def create_longitudinal_command(self, acc_state, accel, counter, v_ego, active, gas_pressed):
     set_speed = max(v_ego * CV.MS_TO_KPH, 0)
-    if active:
+    if acc_state == 3:  # ACC_HOLD
+      set_speed = 0
+      accel = -2.0
+    elif active:
       set_speed = 0 if accel < 0 else V_CRUISE_MAX
 
     if gas_pressed:
