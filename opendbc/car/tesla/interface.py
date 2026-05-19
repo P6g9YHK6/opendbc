@@ -91,8 +91,10 @@ class CarInterface(CarInterfaceBase):
     ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
 
     ret.vEgoStopping = 0.1
-    ret.vEgoStarting = 0.1
+    ret.vEgoStarting = 0.05
     ret.stoppingDecelRate = 0.3
+    ret.startingState = True
+    ret.startAccel = 0.8
 
     return ret
 
