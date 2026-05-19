@@ -65,7 +65,12 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     # Longitudinal control
     if self.CP.openpilotLongitudinalControl:
       if self.frame % 4 == 0:
-        state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
+        if CC.cruiseControl.cancel:
+          state = 13  # ACC_CANCEL_GENERIC_SILENT
+        elif CS.out.standstill:
+          state = 3   # ACC_HOLD — hold at standstill
+        else:
+          state = 4   # ACC_ON — normal active control
         accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
         cntr = (self.frame // 4) % 8
         if self.CP.carFingerprint in LEGACY_CARS:
