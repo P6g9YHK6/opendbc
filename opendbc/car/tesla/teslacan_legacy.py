@@ -39,13 +39,15 @@ class TeslaCANRaven:
       self.jerk_lower = max(self.jerk_lower - self.CCP.JERK_RAMP_RATE, self.CCP.JERK_LIMIT_MIN)
       self.jerk_upper = min(self.jerk_upper + self.CCP.JERK_RAMP_RATE, self.CCP.JERK_LIMIT_MAX)
 
+    accel_min = max(accel, 0) if active and v_ego < 0.3 else accel
+
     values = {
       "DAS_setSpeed": set_speed,
       "DAS_accState": acc_state,
       "DAS_aebEvent": 0,
       "DAS_jerkMin": self.jerk_lower,
       "DAS_jerkMax": self.jerk_upper,
-      "DAS_accelMin": accel,
+      "DAS_accelMin": accel_min,
       "DAS_accelMax": max(accel, 0),
       "DAS_controlCounter": counter,
     }
