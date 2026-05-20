@@ -67,6 +67,8 @@ class CarController(CarControllerBase, CoopSteeringCarController):
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
         accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+        if CC.longActive and CC.cruiseControl.standstill and -0.1 < accel < 0.5:
+          accel = 0.5
         cntr = (self.frame // 4) % 8
         if self.CP.carFingerprint in LEGACY_CARS:
           can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.out.gasPressed))
