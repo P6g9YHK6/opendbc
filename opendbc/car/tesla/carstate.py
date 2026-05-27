@@ -1,6 +1,6 @@
 import copy
 from opendbc.can import CANDefine, CANParser
-from opendbc.car import Bus, structs
+from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
@@ -45,6 +45,7 @@ class CarState(CarStateBase, CarStateExt):
     self.suspected_fsd14 = False
 
     self.hands_on_level = 0
+    self.cruise_stalk_state = 0
     self.das_control = None
 
   def update_autopark_state(self, autopark_state: str, cruise_enabled: bool):
@@ -256,6 +257,21 @@ class CarState(CarStateBase, CarStateExt):
 
     # Messages needed by carcontroller
     self.das_control = copy.copy(cp_ap_pt.vl["DAS_control"])
+
+    # Cruise stalk buttons
+    prev_cruise_stalk_state = self.cruise_stalk_state
+    self.cruise_stalk_state = cp_chassis.vl["STW_ACTN_RQ"]["SpdCtrlLvr_Stat"]
+
+    STALK_BUTTONS = {
+      1: ButtonType.resumeCruise,    # FWD
+      2: ButtonType.decelCruise,     # RWD
+      4: ButtonType.accelCruise,     # UP_2ND
+      8: ButtonType.decelCruise,     # DN_2ND
+      16: ButtonType.accelCruise,    # UP_1ST
+      32: ButtonType.decelCruise,    # DN_1ST
+    }
+
+    ret.buttonEvents = create_button_events(self.cruise_stalk_state, prev_cruise_stalk_state, STALK_BUTTONS)
 
     CarStateExt.update(self, ret, ret_sp, can_parsers)
 
