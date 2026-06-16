@@ -9,9 +9,9 @@ bool ignition_can = false;
 uint32_t ignition_can_cnt = 0U;
 
 void ignition_can_hook(const CANPacket_t *msg) {
-  if (msg->bus == 0U) {
-    int len = GET_LEN(msg);
+  int len = GET_LEN(msg);
 
+  if (msg->bus == 0U) {
     // GM exception
     if ((msg->addr == 0x1F1U) && (len == 8)) {
       // SystemPowerMode (2=Run, 3=Crank Request)
@@ -66,6 +66,20 @@ void ignition_can_hook(const CANPacket_t *msg) {
       }
       prev_counter_vw_meb = counter;
     }
+  }
+
+  // Tesla Model S/X exception (HW1 - GTW_status message on bus 0 or 1)
+  // Message: 0x348, Length: 8 bytes
+  // Signal: GTW_status bit 0 (ignition_state)
+  // Counter: data[6] lower 4 bits (prevents stale/random data)
+  if (((msg->bus == 0U) || (msg->bus == 1U)) && (msg->addr == 0x348U) && (len == 8)) {
+    int counter = msg->data[6] & 0xFU;
+    static int prev_counter_tesla_legacy = -1;
+    if ((counter == ((prev_counter_tesla_legacy + 1) % 16)) && (prev_counter_tesla_legacy != -1)) {
+      ignition_can = (msg->data[0] & 0x1U) != 0U;
+      ignition_can_cnt = 0U;
+    }
+    prev_counter_tesla_legacy = counter;
   }
 
   // TODO: this is too loose, Teslas have 0x222
