@@ -105,7 +105,8 @@ class CarInterface(CarInterfaceBase):
       ret.flags |= TeslaFlagsSP.HAS_VEHICLE_BUS.value
       ret.safetyParam |= TeslaSafetyFlagsSP.HAS_VEHICLE_BUS
 
-    if candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1) and 0x45 in fingerprint[CANBUS.party]:  # STW_ACTN_RQ
+    # Not based on the fingerprint: a car that's still waking up may not send STW_ACTN_RQ in time
+    if candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       ret.flags |= TeslaFlagsSP.MADS_STALK.value
       ret.safetyParam |= TeslaSafetyFlagsSP.MADS_STALK
 

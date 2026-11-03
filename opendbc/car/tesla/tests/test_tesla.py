@@ -92,9 +92,9 @@ class TestMadsStalk(unittest.TestCase):
     CP = CarInterface.get_non_essential_params(candidate)
     return CarInterface._get_params_sp(CP, CarParamsSP(), candidate, fingerprint, [], False, False, False)
 
-  def test_flag_only_on_hw1_with_stalk_message(self):
+  def test_flag_only_on_hw1(self):
     for candidate, addrs, expected in ((CAR.TESLA_MODEL_S_HW1, {0x45}, True), (CAR.TESLA_MODEL_X_HW1, {0x45}, True),
-                                       (CAR.TESLA_MODEL_S_HW1, set(), False), (CAR.TESLA_MODEL_S_HW2, {0x45}, False),
+                                       (CAR.TESLA_MODEL_S_HW1, set(), True), (CAR.TESLA_MODEL_S_HW2, {0x45}, False),
                                        (CAR.TESLA_MODEL_Y, {0x45}, False)):
       with self.subTest(candidate=candidate, addrs=addrs):
         ret = self._params_sp(candidate, addrs)
