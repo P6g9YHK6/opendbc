@@ -2,11 +2,12 @@ import re
 import unittest
 
 from opendbc.car import gen_empty_fingerprint
-from opendbc.car.structs import CarParams
+from opendbc.car.structs import CarParams, CarParamsSP
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
 from opendbc.car.tesla.values import CAR, LEGACY_CARS
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
 Ecu = CarParams.Ecu
 
@@ -80,3 +81,20 @@ class TestTeslaFingerprint(unittest.TestCase):
         fingerprint[1][RADAR_START_ADDR] = 8
       CP = CarInterface.get_params(CAR.TESLA_MODEL_X, fingerprint, [], False, False, False)
       assert CP.radarUnavailable  # Always unavailable since no radar DBC
+
+
+class TestMadsStalk(unittest.TestCase):
+  def _params_sp(self, candidate, seen_addrs):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0] = {addr: 8 for addr in seen_addrs}
+    CP = CarInterface.get_non_essential_params(candidate)
+    return CarInterface._get_params_sp(CP, CarParamsSP(), candidate, fingerprint, [], False, False, False)
+
+  def test_flag_only_on_hw1(self):
+    for candidate, addrs, expected in ((CAR.TESLA_MODEL_S_HW1, {0x45}, True), (CAR.TESLA_MODEL_X_HW1, {0x45}, True),
+                                       (CAR.TESLA_MODEL_S_HW1, set(), True), (CAR.TESLA_MODEL_S_HW2, {0x45}, False),
+                                       (CAR.TESLA_MODEL_Y, {0x45}, False)):
+      with self.subTest(candidate=candidate, addrs=addrs):
+        ret = self._params_sp(candidate, addrs)
+        self.assertEqual(expected, bool(ret.flags & TeslaFlagsSP.MADS_STALK))
+        self.assertEqual(expected, bool(ret.safetyParam & TeslaSafetyFlagsSP.MADS_STALK))

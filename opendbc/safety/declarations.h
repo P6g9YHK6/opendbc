@@ -413,6 +413,7 @@ typedef struct {
   bool tesla_legacy_hw1;
   bool tesla_legacy_hw2;
   bool tesla_legacy_hw3;
+  bool tesla_legacy_mads_stalk;
   uint32_t tesla_legacy_chassis_bus;
   uint32_t tesla_legacy_das_control_msg;
   uint32_t tesla_legacy_di_torque1_msg;
