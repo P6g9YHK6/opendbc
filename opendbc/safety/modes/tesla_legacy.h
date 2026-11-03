@@ -6,6 +6,7 @@ static bool tesla_external_panda = false;
 static bool tesla_hw1 = false;
 static bool tesla_hw2 = false;
 static bool tesla_hw3 = false;
+static bool tesla_hw1_stock_long = false;  // HW1 with the stock ACC driving: only cancel may be sent
 
 static int chassis_bus = 0U;
 static int das_control_msg = 0x2bfU;
@@ -174,6 +175,19 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
     int raw_accel_max = ((msg->data[6] & 0x1FU) << 4) | (msg->data[5] >> 4);
     int raw_accel_min = ((msg->data[5] & 0x0FU) << 5) | (msg->data[4] >> 3);
 
+    if (tesla_hw1_stock_long) {
+      // Can only send cancel longitudinal messages when not controlling longitudinal
+      int acc_state = msg->data[1] >> 4;
+      if (acc_state != 13) {  // ACC_CANCEL_GENERIC_SILENT
+        violation = true;
+      }
+
+      // No actuation is allowed when not controlling longitudinal
+      if ((raw_accel_max != TESLA_LONG_LIMITS.inactive_accel) || (raw_accel_min != TESLA_LONG_LIMITS.inactive_accel)) {
+        violation = true;
+      }
+    }
+
     // Prevent both acceleration from being negative, as this could cause the car to reverse after coming to standstill
     if ((raw_accel_max < TESLA_LONG_LIMITS.inactive_accel) && (raw_accel_min < TESLA_LONG_LIMITS.inactive_accel)) {
       violation = true;
@@ -206,7 +220,7 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
     }
 
     // DAS_control
-    if ((tesla_external_panda || tesla_hw1) && (addr == das_control_msg) && !tesla_legacy_stock_aeb) {
+    if ((tesla_external_panda || tesla_hw1) && (addr == das_control_msg) && !tesla_legacy_stock_aeb && !tesla_hw1_stock_long) {
       block_msg = true;
     }
   }
@@ -215,6 +229,7 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
 }
 
 static safety_config tesla_legacy_init(uint16_t param) {
+  const int TESLA_FLAG_LONG_CONTROL = 1;
   const int TESLA_FLAG_EXTERNAL_PANDA = 4;
   const int TESLA_FLAG_HW1 = 8;
   const int TESLA_FLAG_HW2 = 16;
@@ -226,6 +241,7 @@ static safety_config tesla_legacy_init(uint16_t param) {
   tesla_hw1 = GET_FLAG(param, TESLA_FLAG_HW1);
   tesla_hw2 = GET_FLAG(param, TESLA_FLAG_HW2);
   tesla_hw3 = GET_FLAG(param, TESLA_FLAG_HW3);
+  tesla_hw1_stock_long = tesla_hw1 && !GET_FLAG(param, TESLA_FLAG_LONG_CONTROL);
   tesla_legacy_mads_stalk = tesla_hw1 && GET_FLAG(current_safety_param_sp, TESLA_PARAM_SP_MADS_STALK);
 
   // Initialize state variables
@@ -254,6 +270,11 @@ static safety_config tesla_legacy_init(uint16_t param) {
   static const CanMsg TESLA_TX_LEGACY_HW1_MSGS[] = {
     {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
     {0x2b9, 0, 8, .check_relay = true, .disable_static_blocking = true},  // DAS_control
+  };
+
+  static const CanMsg TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS[] = {
+    {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
+    {0x2b9, 0, 8, .check_relay = false, .disable_static_blocking = true},  // DAS_control (for cancel)
   };
 
   // Define RX check arrays (keeping them as is)
@@ -314,8 +335,14 @@ static safety_config tesla_legacy_init(uint16_t param) {
 
   if (tesla_hw1) {
     di_torque1_msg = 0x108U;
+    if (tesla_legacy_mads_stalk && tesla_hw1_stock_long) {
+      return BUILD_SAFETY_CFG(tesla_legacy_hw1_mads_stalk_rx_checks, TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS);
+    }
     if (tesla_legacy_mads_stalk) {
       return BUILD_SAFETY_CFG(tesla_legacy_hw1_mads_stalk_rx_checks, TESLA_TX_LEGACY_HW1_MSGS);
+    }
+    if (tesla_hw1_stock_long) {
+      return BUILD_SAFETY_CFG(tesla_legacy_hw1_rx_checks, TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS);
     }
     return BUILD_SAFETY_CFG(tesla_legacy_hw1_rx_checks, TESLA_TX_LEGACY_HW1_MSGS);
   }

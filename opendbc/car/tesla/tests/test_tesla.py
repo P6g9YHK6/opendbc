@@ -7,7 +7,7 @@ from opendbc.car.structs import CarParams, CarParamsSP, CarState
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
-from opendbc.car.tesla.values import CAR, LEGACY_CARS
+from opendbc.car.tesla.values import CAR, LEGACY_CARS, TeslaSafetyFlags
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
@@ -129,3 +129,21 @@ class TestMadsStalk(unittest.TestCase):
     # pull and speed up/down are not toggles
     for lever in (2, 4, 8, 16, 32):
       self.assertEqual([], step(lever))
+
+
+class TestHW1Longitudinal(unittest.TestCase):
+  def _params(self, candidate, alpha_long):
+    return CarInterface.get_params(candidate, gen_empty_fingerprint(), [], alpha_long, False, False)
+
+  def test_hw1_follows_alpha_long_toggle(self):
+    for candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
+      for alpha_long in (True, False):
+        with self.subTest(candidate=candidate, alpha_long=alpha_long):
+          CP = self._params(candidate, alpha_long)
+          self.assertTrue(CP.alphaLongitudinalAvailable)
+          self.assertEqual(alpha_long, CP.openpilotLongitudinalControl)
+          self.assertEqual(alpha_long, bool(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.LONG_CONTROL))
+
+  def test_other_legacy_cars_stay_openpilot_long(self):
+    for candidate in (CAR.TESLA_MODEL_S_HW2, CAR.TESLA_MODEL_S_HW3, CAR.TESLA_MODEL_X_HW2):
+      self.assertTrue(self._params(candidate, False).openpilotLongitudinalControl)

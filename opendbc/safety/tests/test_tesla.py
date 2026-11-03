@@ -9,7 +9,8 @@ from opendbc.car.tesla.values import CarControllerParams, TeslaSafetyFlags, Tesl
 from opendbc.car.tesla.carcontroller import get_safety_CP
 from opendbc.car.structs import CarParams
 from opendbc.car.vehicle_model import VehicleModel
-from opendbc.can import CANDefine
+from opendbc.can import CANDefine, CANPacker
+from opendbc.car.tesla.teslacan_legacy import TeslaCANRaven
 import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.common import CANPackerSafety, MAX_SPEED_DELTA, MAX_WRONG_COUNTERS, away_round, round_speed
@@ -611,6 +612,50 @@ class TestTeslaLegacyHW1MadsStalk(unittest.TestCase):
     self.safety.set_mads_button_press(self.UNAVAILABLE)
     self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
     self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
+
+
+class TestTeslaLegacyHW1Longitudinal(unittest.TestCase):
+  def _init_safety(self, safety_param):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(safety_param)))
+    self.safety.init_tests()
+
+  def _das_control(self, acc_state, accel):
+    packer = CANPacker("tesla_can")
+    can = TeslaCANRaven({CANBUS.party: packer, CANBUS.powertrain: packer})
+    addr, dat, _ = can.create_longitudinal_command(acc_state, accel, 0, 10., False, False)
+    return common.make_msg(0, addr, 8, dat)
+
+  def _forwarded(self):
+    return self.safety.safety_fwd_hook(2, MSG_DAS_Control) != -1
+
+  def test_stock_long_forwards_das_control(self):
+    self._init_safety(TeslaSafetyFlags.FLAG_HW1)
+    self.assertTrue(self._forwarded())
+
+  def test_stock_long_only_allows_cancel(self):
+    self._init_safety(TeslaSafetyFlags.FLAG_HW1)
+    self.assertTrue(self.safety.safety_tx_hook(self._das_control(13, 0.)))
+    self.assertFalse(self.safety.safety_tx_hook(self._das_control(4, 0.)))
+    # must hold even with controls allowed, where the generic accel checks would pass these
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self.safety.safety_tx_hook(self._das_control(13, 1.)))
+    self.assertFalse(self.safety.safety_tx_hook(self._das_control(13, -1.)))
+
+  def test_op_long_blocks_das_control_and_allows_accel(self):
+    self._init_safety(TeslaSafetyFlags.FLAG_HW1 | TeslaSafetyFlags.LONG_CONTROL)
+    self.assertFalse(self._forwarded())
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self.safety.safety_tx_hook(self._das_control(4, 1.)))
+
+  def test_other_legacy_cars_are_unaffected(self):
+    self._init_safety(TeslaSafetyFlags.FLAG_HW2)
+    self.assertTrue(self._forwarded())  # HW2 doesn't intercept DAS_control without an external panda
+
+    # the external panda config has no long flag, and must keep intercepting DAS_control
+    self._init_safety(TeslaSafetyFlags.FLAG_HW2 | TeslaSafetyFlags.FLAG_EXTERNAL_PANDA)
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x2bf))
 
 
 if __name__ == "__main__":

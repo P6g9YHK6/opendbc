@@ -87,8 +87,10 @@ class CarInterface(CarInterfaceBase):
     ret.radarUnavailable = candidate in (CAR.TESLA_MODEL_S_HW2,)
 
     ret.alphaLongitudinalAvailable = True
-    ret.openpilotLongitudinalControl = True
-    ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
+    # HW1 can leave longitudinal to its stock ACC. The other legacy cars have no stock ACC path here yet.
+    if alpha_long or candidate not in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
+      ret.openpilotLongitudinalControl = True
+      ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
 
     return ret
 
