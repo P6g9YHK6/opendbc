@@ -1,12 +1,15 @@
 import re
 import unittest
+from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
-from opendbc.car.structs import CarParams
+from opendbc.car.structs import CarParams, CarParamsSP, CarState
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
 from opendbc.car.tesla.values import CAR, LEGACY_CARS
+from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
 Ecu = CarParams.Ecu
 
@@ -80,3 +83,49 @@ class TestTeslaFingerprint(unittest.TestCase):
         fingerprint[1][RADAR_START_ADDR] = 8
       CP = CarInterface.get_params(CAR.TESLA_MODEL_X, fingerprint, [], False, False, False)
       assert CP.radarUnavailable  # Always unavailable since no radar DBC
+
+
+class TestMadsStalk(unittest.TestCase):
+  def _params_sp(self, candidate, seen_addrs):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0] = {addr: 8 for addr in seen_addrs}
+    CP = CarInterface.get_non_essential_params(candidate)
+    return CarInterface._get_params_sp(CP, CarParamsSP(), candidate, fingerprint, [], False, False, False)
+
+  def test_flag_only_on_hw1_with_stalk_message(self):
+    for candidate, addrs, expected in ((CAR.TESLA_MODEL_S_HW1, {0x45}, True), (CAR.TESLA_MODEL_X_HW1, {0x45}, True),
+                                       (CAR.TESLA_MODEL_S_HW1, set(), False), (CAR.TESLA_MODEL_S_HW2, {0x45}, False),
+                                       (CAR.TESLA_MODEL_Y, {0x45}, False)):
+      with self.subTest(candidate=candidate, addrs=addrs):
+        ret = self._params_sp(candidate, addrs)
+        self.assertEqual(expected, bool(ret.flags & TeslaFlagsSP.MADS_STALK))
+        self.assertEqual(expected, bool(ret.safetyParam & TeslaSafetyFlagsSP.MADS_STALK))
+
+  def test_button_events(self):
+    CP_SP = CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.MADS_STALK.value
+    ext = CarStateExt(CarParams(), CP_SP)
+
+    def step(lever, cruise_enabled=False):
+      ret = CarState()
+      ret.cruiseState.enabled = cruise_enabled
+      parser = SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": lever}})
+      ext.update_mads_stalk(ret, parser)
+      return [(be.type, be.pressed) for be in ret.buttonEvents]
+
+    lkas = CarState.ButtonEvent.Type.lkas
+    self.assertEqual([], step(0))
+    self.assertEqual([(lkas, True)], step(1))
+    self.assertEqual([], step(1))
+    self.assertEqual([(lkas, False)], step(0))
+
+    # a push that cancels cruise is not a toggle, even once cruise drops with the stalk held
+    self.assertEqual([], step(1, cruise_enabled=True))
+    self.assertEqual([], step(1, cruise_enabled=False))
+    self.assertEqual([], step(0))
+    self.assertEqual([(lkas, True)], step(1))
+    self.assertEqual([(lkas, False)], step(0))
+
+    # pull and speed up/down are not toggles
+    for lever in (2, 4, 8, 16, 32):
+      self.assertEqual([], step(lever))

@@ -18,6 +18,13 @@ static bool tesla_legacy_stock_aeb = false;
 static bool tesla_legacy_stock_lkas = false;
 static bool tesla_legacy_stock_lkas_prev = false;
 
+// HW1 MADS toggle: pushing the cruise stalk away. Only a fresh push while cruise is not engaged counts,
+// so the push that cancels cruise doesn't also toggle MADS once cruise drops with the stalk still held.
+static bool tesla_legacy_mads_stalk = false;
+static bool tesla_legacy_cruise_engaged = false;
+static bool tesla_legacy_stalk_fwd_prev = false;
+static bool tesla_legacy_mads_stalk_pressed = false;
+
 static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
 
   // Steering angle: (0.1 * val) - 819.2 in deg.
@@ -62,8 +69,22 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
                             (cruise_state == 6) ||  // PRE_FAULT
                             (cruise_state == 7);    // PRE_CANCEL
       vehicle_moving = cruise_state != 3; // STANDSTILL
+      tesla_legacy_cruise_engaged = cruise_engaged;
       pcm_cruise_check(cruise_engaged);
    }
+
+  // STW_ACTN_RQ: SpdCtrlLvr_Stat
+  if (tesla_legacy_mads_stalk && (msg->bus == 0U) && (msg->addr == 0x45U)) {
+    const bool stalk_fwd = (msg->data[0] & 0x3FU) == 1U;  // FWD
+    if (!stalk_fwd) {
+      tesla_legacy_mads_stalk_pressed = false;
+    } else if (!tesla_legacy_stalk_fwd_prev && !tesla_legacy_cruise_engaged) {
+      tesla_legacy_mads_stalk_pressed = true;
+    } else {
+    }
+    tesla_legacy_stalk_fwd_prev = stalk_fwd;
+    mads_button_press = tesla_legacy_mads_stalk_pressed ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
+  }
 
   if (msg->bus == 2U) {
     // DAS_control
@@ -198,17 +219,22 @@ static safety_config tesla_legacy_init(uint16_t param) {
   const int TESLA_FLAG_HW1 = 8;
   const int TESLA_FLAG_HW2 = 16;
   const int TESLA_FLAG_HW3 = 32;
+  const uint16_t TESLA_PARAM_SP_MADS_STALK = 16;
 
   // Extract flags
   tesla_external_panda = GET_FLAG(param, TESLA_FLAG_EXTERNAL_PANDA);
   tesla_hw1 = GET_FLAG(param, TESLA_FLAG_HW1);
   tesla_hw2 = GET_FLAG(param, TESLA_FLAG_HW2);
   tesla_hw3 = GET_FLAG(param, TESLA_FLAG_HW3);
+  tesla_legacy_mads_stalk = tesla_hw1 && GET_FLAG(current_safety_param_sp, TESLA_PARAM_SP_MADS_STALK);
 
   // Initialize state variables
   tesla_legacy_stock_aeb = false;
   tesla_legacy_stock_lkas = false;
   tesla_legacy_stock_lkas_prev = false;
+  tesla_legacy_cruise_engaged = false;
+  tesla_legacy_stalk_fwd_prev = false;
+  tesla_legacy_mads_stalk_pressed = false;
   chassis_bus = 0U;
   di_torque1_msg = 0x106U;
 
@@ -248,6 +274,18 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {.msg = {{0x488, 2, 4, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DAS_steeringControl
   };
 
+  // The stalk is only a MADS input, so don't let a missing STW_ACTN_RQ block engaging
+  static RxCheck tesla_legacy_hw1_mads_stalk_rx_checks[] = {
+    {.msg = {{0x108, 0, 8, 100U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},  // DI_torque1
+    {.msg = {{0x2b9, 2, 8, 25U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DAS_control
+    {.msg = {{0x370, 0, 8, 25U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // EPAS_sysStatus (25hz)
+    {.msg = {{0x155, 0, 8, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // ESP_private1
+    {.msg = {{0x20a, 0, 8, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // BrakeMessage
+    {.msg = {{0x368, 0, 8, 10U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DI_state
+    {.msg = {{0x488, 2, 4, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DAS_steeringControl
+    {.msg = {{0x45, 0, 8, 10U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // STW_ACTN_RQ
+  };
+
   static RxCheck tesla_legacy_hw2_rx_checks[] = {
     {.msg = {{0x370, 0, 8, 25U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // EPAS_sysStatus (25hz)
     {.msg = {{0x155, 0, 8, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // ESP_private1
@@ -276,6 +314,9 @@ static safety_config tesla_legacy_init(uint16_t param) {
 
   if (tesla_hw1) {
     di_torque1_msg = 0x108U;
+    if (tesla_legacy_mads_stalk) {
+      return BUILD_SAFETY_CFG(tesla_legacy_hw1_mads_stalk_rx_checks, TESLA_TX_LEGACY_HW1_MSGS);
+    }
     return BUILD_SAFETY_CFG(tesla_legacy_hw1_rx_checks, TESLA_TX_LEGACY_HW1_MSGS);
   }
 

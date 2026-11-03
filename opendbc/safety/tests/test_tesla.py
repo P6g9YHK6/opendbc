@@ -525,5 +525,93 @@ class TestTeslaVehicleBusSafety(TestTeslaSafetyBase):
       with self.subTest(actual=actual):
         self._rx(self._touch_points_msg(actual))
         self.assertEqual(-1, self.safety.get_mads_button_press())  # UNAVAILABLE
+
+
+class TestTeslaLegacyHW1MadsStalk(unittest.TestCase):
+  STALK_IDLE, STALK_FWD, STALK_RWD = 0, 1, 2
+  UNAVAILABLE, NOT_PRESSED, PRESSED = -1, 0, 1
+
+  def _init_safety(self, param_sp):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(param_sp)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(TeslaSafetyFlags.FLAG_HW1)))
+    self.safety.init_tests()
+    self.safety.set_mads_button_press(self.UNAVAILABLE)
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_heartbeat_engaged_mads(True)
+
+  def setUp(self):
+    self._init_safety(TeslaSafetyFlagsSP.MADS_STALK)
+
+  def _stalk(self, lever):
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([lever]) + bytes(7))))
+
+  def _cruise(self, engaged):
+    cruise_state = 2 if engaged else 1  # ENABLED, STANDBY
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, cruise_state << 4]) + bytes(6))))
+
+  def test_push_toggles_when_cruise_not_engaged(self):
+    self._cruise(False)
+    self._stalk(self.STALK_IDLE)
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    self._stalk(self.STALK_FWD)
+    self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
+    self._stalk(self.STALK_IDLE)
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_push_ignored_while_cruise_engaged(self):
+    self._cruise(True)
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_FWD)
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+
+  def test_cruise_cancel_push_does_not_toggle(self):
+    # the push cancels cruise and DI_state drops while the stalk is still held
+    self._cruise(True)
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_FWD)
+    self._cruise(False)
+    self._stalk(self.STALK_FWD)
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+
+    # a separate push after releasing does count
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_FWD)
+    self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
+
+  def test_other_stalk_positions_ignored(self):
+    self._cruise(False)
+    for lever in (self.STALK_RWD, 4, 8, 16, 32):
+      with self.subTest(lever=lever):
+        self._stalk(self.STALK_IDLE)
+        self._stalk(lever)
+        self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_wrong_bus_ignored(self):
+    self._cruise(False)
+    self.safety.safety_rx_hook(common.make_msg(2, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
+
+  def test_flag_not_set_ignores_stalk(self):
+    self._init_safety(0)
+    self._cruise(False)
+    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_only_hw1_uses_stalk(self):
+    self.safety.set_current_safety_param_sp(TeslaSafetyFlagsSP.MADS_STALK)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(TeslaSafetyFlags.FLAG_HW2)))
+    self.safety.init_tests()
+    self.safety.set_mads_button_press(self.UNAVAILABLE)
+    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
+
+
 if __name__ == "__main__":
   unittest.main()
