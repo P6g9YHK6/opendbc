@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
-from opendbc.car.structs import CarParams, CarParamsSP, CarState
+from opendbc.car.structs import CarParams, CarParamsSP, CarState, CarStateSP as CarStateSP_
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
@@ -147,3 +147,42 @@ class TestHW1Longitudinal(unittest.TestCase):
   def test_other_legacy_cars_stay_openpilot_long(self):
     for candidate in (CAR.TESLA_MODEL_S_HW2, CAR.TESLA_MODEL_S_HW3, CAR.TESLA_MODEL_X_HW2):
       self.assertTrue(self._params(candidate, False).openpilotLongitudinalControl)
+
+
+class TestCarGps(unittest.TestCase):
+  NOW = 100_000_000_000
+  LAT, LON = 46.5, 6.5
+
+  def _parser(self, position_age=0.5, heading_age=0.5, lat=LAT, lon=LON):
+    def ts(age):
+      return 0 if age is None else self.NOW - int(age * 1e9)
+    return SimpleNamespace(_last_update_nanos=self.NOW,
+                           ts_nanos={"MCU_locationStatus": {"MCU_latitude": ts(position_age)}, "UI_gpsVehicleSpeed": {"UI_gpsVehicleHeading": ts(heading_age)}},
+                           vl={"MCU_locationStatus": {"MCU_latitude": lat, "MCU_longitude": lon, "MCU_gpsAccuracy": 3.2},
+                               "UI_gpsVehicleSpeed": {"UI_gpsVehicleHeading": 123.5}})
+
+  def _update(self, **kwargs):
+    ret_sp = CarStateSP_()
+    CarStateExt.update_car_gps(ret_sp, self._parser(**kwargs))
+    return ret_sp
+
+  def test_fresh_position(self):
+    ret = self._update()
+    self.assertTrue(ret.carGpsValid)
+    self.assertEqual((self.LAT, self.LON, 123.5, 3.2), (ret.carGpsLatitude, ret.carGpsLongitude, ret.carGpsBearing, ret.carGpsAccuracy))
+
+  def test_position_rejected(self):
+    for kwargs in ({"position_age": None}, {"position_age": 3.5}, {"lat": 0., "lon": 0.}, {"lat": 134.2}, {"lon": 268.4}):
+      with self.subTest(**kwargs):
+        self.assertFalse(self._update(**kwargs).carGpsValid)
+
+  def test_stale_heading_keeps_position(self):
+    for age in (None, 3.5):
+      with self.subTest(age=age):
+        ret = self._update(heading_age=age)
+        self.assertTrue(ret.carGpsValid)
+        self.assertEqual(-1., ret.carGpsBearing)
+
+  def test_chassis_messages_only_on_hw1(self):
+    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 2), (CAR.TESLA_MODEL_X_HW1, 2), (CAR.TESLA_MODEL_S_HW2, 0)):
+      self.assertEqual(count, len(CarStateExt.get_chassis_messages(CarInterface.get_non_essential_params(candidate))))

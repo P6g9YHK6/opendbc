@@ -4,17 +4,21 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
 from enum import StrEnum
 
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.tesla.values import DBC, CANBUS
+from opendbc.car.tesla.values import CAR, DBC, CANBUS
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
 STALK_FWD = 1  # STW_ACTN_RQ.SpdCtrlLvr_Stat
+
+HW1_CARS = (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1)
+CAR_GPS_MAX_AGE_S = 3.  # both messages arrive at about 1Hz
 
 
 class CarStateExt:
@@ -25,6 +29,27 @@ class CarStateExt:
     self.active_touch_points = 0
     self.stalk_fwd_prev = False
     self.mads_stalk_pressed = False
+
+  @staticmethod
+  def update_car_gps(ret_sp: structs.CarStateSP, cp_chassis: CANParser) -> None:
+    now = cp_chassis._last_update_nanos
+    position_ts = cp_chassis.ts_nanos["MCU_locationStatus"]["MCU_latitude"]
+    if position_ts == 0 or (now - position_ts) * 1e-9 > CAR_GPS_MAX_AGE_S:
+      return
+
+    location = cp_chassis.vl["MCU_locationStatus"]
+    latitude, longitude = location["MCU_latitude"], location["MCU_longitude"]
+    if not (-90. <= latitude <= 90. and -180. <= longitude <= 180.) or (latitude == 0. and longitude == 0.):
+      return
+
+    ret_sp.carGpsValid = True
+    ret_sp.carGpsLatitude = latitude
+    ret_sp.carGpsLongitude = longitude
+    ret_sp.carGpsAccuracy = location["MCU_gpsAccuracy"]
+
+    heading_ts = cp_chassis.ts_nanos["UI_gpsVehicleSpeed"]["UI_gpsVehicleHeading"]
+    heading_fresh = heading_ts != 0 and (now - heading_ts) * 1e-9 <= CAR_GPS_MAX_AGE_S
+    ret_sp.carGpsBearing = cp_chassis.vl["UI_gpsVehicleSpeed"]["UI_gpsVehicleHeading"] if heading_fresh else -1.
 
   def update_mads_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
     # Must match the panda (tesla_legacy.h): only a fresh push while cruise is not engaged counts, so
@@ -61,6 +86,9 @@ class CarStateExt:
     if self.CP_SP.flags & TeslaFlagsSP.MADS_STALK:
       self.update_mads_stalk(ret, can_parsers[Bus.chassis])
 
+    if self.CP.carFingerprint in HW1_CARS:
+      self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
+
     cp_party = can_parsers[Bus.party]
 
     cp_ap_party = can_parsers[Bus.ap_party]
@@ -77,6 +105,11 @@ class CarStateExt:
           ret_sp.speedLimit = speed_limit * CV.MPH_TO_MS
     except (AssertionError, KeyError):
       pass
+
+  @staticmethod
+  def get_chassis_messages(CP: structs.CarParams) -> list[tuple[str, float]]:
+    # no alive check: these only drive map features, and must never cause a CAN error
+    return [("MCU_locationStatus", math.nan), ("UI_gpsVehicleSpeed", math.nan)] if CP.carFingerprint in HW1_CARS else []
 
   @staticmethod
   def get_parser(CP: structs.CarParams, CP_SP: structs.CarParamsSP) -> dict[StrEnum, CANParser]:
