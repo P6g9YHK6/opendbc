@@ -94,6 +94,9 @@ class CarStateExt:
     cp_ap_party = can_parsers[Bus.ap_party]
 
     speed_units = self.can_define.dv["DI_state"]["DI_speedUnits"].get(int(cp_party.vl["DI_state"]["DI_speedUnits"]), None)
+    if self.CP.carFingerprint in HW1_CARS:
+      ret_sp.speedLimit = self.hw1_speed_limit(cp_ap_party, speed_units)
+      return
     try:
       speed_limit = cp_ap_party.vl["DAS_status"]["DAS_fusedSpeedLimit"]
       if self.can_define.dv["DAS_status"]["DAS_fusedSpeedLimit"].get(int(speed_limit), None) in ["NONE", "UNKNOWN_SNA"]:
@@ -105,6 +108,24 @@ class CarStateExt:
           ret_sp.speedLimit = speed_limit * CV.MPH_TO_MS
     except (AssertionError, KeyError):
       pass
+
+  @staticmethod
+  def hw1_speed_limit(cp_ap_party: CANParser, speed_units: str | None) -> float:
+    """The limit the AP1 computer fuses from its map and sign camera (AutopilotStatus on HW1, DAS_status elsewhere), m/s or 0."""
+    ts = cp_ap_party.ts_nanos["AutopilotStatus"]["DAS_fusedSpeedLimit"]
+    if ts == 0 or (cp_ap_party._last_update_nanos - ts) * 1e-9 > CAR_GPS_MAX_AGE_S:
+      return 0.  # stale or never seen, it's sent at about 1Hz
+    # the value is scaled by 5, the DBC's NONE (31) and UNKNOWN_SNA (0) are raw; raw 1 (5) is sent while nothing is known
+    raw = round(cp_ap_party.vl["AutopilotStatus"]["DAS_fusedSpeedLimit"] / 5)
+    if raw in (0, 1, 31):
+      return 0.
+    factor = {"KPH": CV.KPH_TO_MS, "MPH": CV.MPH_TO_MS}.get(speed_units or "", 0.)
+    return raw * 5 * factor
+
+  @staticmethod
+  def get_ap_party_messages(CP: structs.CarParams) -> list[tuple[str, float]]:
+    # no alive check: only drives speed limit features, and must never cause a CAN error
+    return [("AutopilotStatus", math.nan)] if CP.carFingerprint in HW1_CARS else []
 
   @staticmethod
   def get_chassis_messages(CP: structs.CarParams) -> list[tuple[str, float]]:

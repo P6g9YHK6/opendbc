@@ -186,3 +186,29 @@ class TestCarGps(unittest.TestCase):
   def test_chassis_messages_only_on_hw1(self):
     for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 2), (CAR.TESLA_MODEL_X_HW1, 2), (CAR.TESLA_MODEL_S_HW2, 0)):
       self.assertEqual(count, len(CarStateExt.get_chassis_messages(CarInterface.get_non_essential_params(candidate))))
+
+
+class TestHw1SpeedLimit(unittest.TestCase):
+  NOW = 100_000_000_000
+
+  def _limit(self, value, units="KPH", age=0.5):
+    cp = SimpleNamespace(_last_update_nanos=self.NOW,
+                         ts_nanos={"AutopilotStatus": {"DAS_fusedSpeedLimit": 0 if age is None else self.NOW - int(age * 1e9)}},
+                         vl={"AutopilotStatus": {"DAS_fusedSpeedLimit": value}})
+    return CarStateExt.hw1_speed_limit(cp, units)
+
+  def test_signs(self):
+    self.assertAlmostEqual(80 / 3.6, self._limit(80.), places=4)
+    self.assertAlmostEqual(120 / 3.6, self._limit(120.), places=4)
+    self.assertAlmostEqual(65 * 0.44704, self._limit(65., "MPH"), places=4)
+
+  def test_no_limit(self):
+    # NONE (raw 31, 155 scaled), UNKNOWN_SNA (0), the 5 sent while nothing is known, stale, unknown units
+    for kwargs in ({"value": 155.}, {"value": 0.}, {"value": 5.}, {"value": 80., "age": 3.5}, {"value": 80., "age": None},
+                   {"value": 80., "units": None}):
+      with self.subTest(**kwargs):
+        self.assertEqual(0., self._limit(**kwargs))
+
+  def test_ap_party_message_only_on_hw1(self):
+    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 1), (CAR.TESLA_MODEL_X_HW1, 1), (CAR.TESLA_MODEL_S_HW2, 0)):
+      self.assertEqual(count, len(CarStateExt.get_ap_party_messages(CarInterface.get_non_essential_params(candidate))))

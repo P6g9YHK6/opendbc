@@ -243,7 +243,7 @@ class CarState(CarStateBase, CarStateExt):
     if CP.carFingerprint in LEGACY_CARS:
       return {
         Bus.party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party),
-        Bus.ap_party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.autopilot_party),
+        Bus.ap_party: CANParser(DBC[CP.carFingerprint][Bus.party], CarStateExt.get_ap_party_messages(CP), CANBUS.autopilot_party),
         Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CANBUS.powertrain),
         Bus.ap_pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CANBUS.autopilot_powertrain),
         Bus.chassis: CANParser(DBC[CP.carFingerprint][Bus.chassis], CarStateExt.get_chassis_messages(CP),
