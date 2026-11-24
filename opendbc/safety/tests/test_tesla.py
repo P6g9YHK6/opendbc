@@ -658,5 +658,111 @@ class TestTeslaLegacyHW1Longitudinal(unittest.TestCase):
     self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x2bf))
 
 
+
+class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
+  REAL = [bytes.fromhex(h) for h in ("40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2")]
+  UP_5, DN_5, UP_1, DN_1 = 4, 8, 16, 32
+
+  def _init_safety(self, param_sp=TeslaSafetyFlagsSP.MADS_STALK | TeslaSafetyFlagsSP.SET_SPEED_FOLLOW, hw=TeslaSafetyFlags.FLAG_HW1):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(param_sp)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(hw | TeslaSafetyFlags.LONG_CONTROL)))
+    self.safety.init_tests()
+
+  def setUp(self):
+    self._init_safety()
+    self._cruise(True)
+    self.safety.set_controls_allowed(True)
+
+  def _cruise(self, engaged):
+    cruise_state = 2 if engaged else 1  # ENABLED, STANDBY
+    self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, cruise_state << 4]) + bytes(6)))
+
+  def _real(self, dat):
+    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, dat))
+
+  @staticmethod
+  def _press(real, lever, counter_step=1, edit=None):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import stw_crc
+    dat = bytearray(real)
+    dat[0] = (dat[0] & 0xC0) | lever
+    dat[6] = (((dat[6] >> 4) + counter_step) % 16) << 4 | (dat[6] & 0x0F)
+    if edit:
+      edit(dat)
+    dat[7] = stw_crc(dat)
+    return common.make_msg(0, 0x45, 8, bytes(dat))
+
+  def _tx(self, msg):
+    return self.safety.safety_tx_hook(msg)
+
+  def test_press_after_each_real_frame(self):
+    for real in self.REAL:
+      for lever in (self.UP_5, self.DN_5, self.UP_1, self.DN_1):
+        with self.subTest(real=real.hex(), lever=lever):
+          self._real(real)
+          self.assertTrue(self._tx(self._press(real, lever)))
+          self.assertFalse(self._tx(self._press(real, lever)))  # one per real frame
+
+  def test_no_real_frame_yet(self):
+    self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5)))
+
+  def test_only_set_speed_levers(self):
+    for lever in (0, 1, 2, 3, 5, 12, 48, 63):  # idle, FWD (cancel), RWD (engage), combinations
+      with self.subTest(lever=lever):
+        self._real(self.REAL[0])
+        self.assertFalse(self._tx(self._press(self.REAL[0], lever)))
+
+  def test_everything_else_must_match_the_real_frame(self):
+    def flip(byte, mask):
+      def edit(dat):
+        dat[byte] ^= mask
+      return edit
+    # VSL enable, the inverse bit, follow distance, turn signal, high beam, wipers, horn, switches, wiper position
+    for byte, mask in ((0, 0x40), (0, 0x80), (1, 0x01), (2, 0x01), (2, 0x04), (2, 0x10), (3, 0x40), (4, 0x01), (5, 0x80), (6, 0x01)):
+      with self.subTest(byte=byte, mask=mask):
+        self._real(self.REAL[0])
+        self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5, edit=flip(byte, mask))))
+
+  def test_counter_and_crc(self):
+    for step in (0, 2, 15):
+      with self.subTest(step=step):
+        self._real(self.REAL[0])
+        self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5, counter_step=step)))
+    self._real(self.REAL[0])
+    bad = bytearray(self._press(self.REAL[0], self.UP_5).data[0:8])
+    bad[7] ^= 0xFF
+    self.assertFalse(self._tx(common.make_msg(0, 0x45, 8, bytes(bad))))
+
+  def test_not_while_driver_uses_the_stalk(self):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import stw_crc
+    held = bytearray(self.REAL[0])
+    held[0] = (held[0] & 0xC0) | self.UP_1
+    held[7] = stw_crc(held)
+    self._real(bytes(held))
+    self.assertFalse(self._tx(self._press(bytes(held), self.UP_5)))
+
+  def test_needs_cruise_and_controls(self):
+    self._cruise(False)
+    self._real(self.REAL[0])
+    self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5)))
+    self._cruise(True)
+    self.safety.set_controls_allowed(False)
+    self._real(self.REAL[1])
+    self.assertFalse(self._tx(self._press(self.REAL[1], self.UP_5)))
+
+  def test_off_without_the_flag_or_on_other_cars(self):
+    for param_sp, hw in ((TeslaSafetyFlagsSP.MADS_STALK, TeslaSafetyFlags.FLAG_HW1),
+                         (TeslaSafetyFlagsSP.SET_SPEED_FOLLOW, TeslaSafetyFlags.FLAG_HW2)):
+      with self.subTest(param_sp=param_sp, hw=hw):
+        self._init_safety(param_sp, hw)
+        self._cruise(True)
+        self.safety.set_controls_allowed(True)
+        self._real(self.REAL[0])
+        self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5)))
+
+  def test_stalk_still_reaches_the_autopilot_ecu(self):
+    self.assertNotEqual(-1, self.safety.safety_fwd_hook(0, 0x45))
+
+
 if __name__ == "__main__":
   unittest.main()

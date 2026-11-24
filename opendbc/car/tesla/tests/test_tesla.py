@@ -212,3 +212,95 @@ class TestHw1SpeedLimit(unittest.TestCase):
   def test_ap_party_message_only_on_hw1(self):
     for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 1), (CAR.TESLA_MODEL_X_HW1, 1), (CAR.TESLA_MODEL_S_HW2, 0)):
       self.assertEqual(count, len(CarStateExt.get_ap_party_messages(CarInterface.get_non_essential_params(candidate))))
+
+
+class TestSetSpeedFollow(unittest.TestCase):
+  # real STW_ACTN_RQ frames from a Model S HW1 (counter 0-3, lever idle)
+  REAL = ["40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2"]
+
+  def setUp(self):
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import SetSpeedFollowController
+    self.packer = CANPacker("tesla_can")
+    self.parser = CANParser("tesla_can", [("STW_ACTN_RQ", float("nan"))], 0)
+    self.ctrl = SetSpeedFollowController(self.packer)
+    self.ts = 0
+
+  def _real(self, hexdat, lever=None):
+    dat = bytearray(bytes.fromhex(hexdat))
+    if lever is not None:
+      from opendbc.sunnypilot.car.tesla.set_speed_follow import stw_crc
+      dat[0] = (dat[0] & 0xC0) | lever
+      dat[7] = stw_crc(dat)
+    self.ts += 100_000_000
+    self.parser.update([(self.ts, [(0x45, bytes(dat), 0)])])
+    return dict(self.parser.vl["STW_ACTN_RQ"])
+
+  def _cs(self, stw, set_kph, enabled=True, units="KPH"):
+    out = SimpleNamespace(cruiseState=SimpleNamespace(enabled=enabled, speed=set_kph / 3.6))
+    return SimpleNamespace(out=out, stw_actn_rq=stw, stw_actn_rq_ts=self.ts, speed_units=units)
+
+  def _icbm(self, target_kph, button="increase"):
+    from opendbc.car.structs import IntelligentCruiseButtonManagement as ICBM
+    return ICBM(sendButton=getattr(ICBM.SendButtonState, button), vTarget=target_kph / 3.6)
+
+  def test_crc_matches_the_car(self):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import stw_crc
+    for h in self.REAL:
+      dat = bytes.fromhex(h)
+      self.assertEqual(dat[7], stw_crc(dat), h)
+
+  def test_choose_lever(self):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import choose_lever, UP_5, UP_1, DN_5, DN_1
+    for set_speed, target, lever in ((50, 80, UP_5), (78, 80, UP_5), (77, 79, UP_1), (53, 60, UP_5), (56, 58, UP_1), (80, 50, DN_5),
+                                     (52, 50, DN_5), (57, 50, DN_5), (51, 49, DN_5), (50, 49, DN_1), (49, 48, DN_1), (80, 80, None)):
+      self.assertEqual(lever, choose_lever(set_speed, target), (set_speed, target))
+
+  def test_press_copies_the_real_frame(self):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import UP_5, stw_crc
+    for h in self.REAL:
+      stw = self._real(h)
+      addr, dat, bus = self.ctrl.create_press(stw, UP_5)
+      real = bytes.fromhex(h)
+      self.assertEqual((0x45, 0), (addr, bus))
+      self.assertEqual(UP_5, dat[0] & 0x3F)
+      self.assertEqual(real[0] & 0xC0, dat[0] & 0xC0)
+      self.assertEqual(real[1:6], dat[1:6])
+      self.assertEqual(real[6] & 0x0F, dat[6] & 0x0F)
+      self.assertEqual(((real[6] >> 4) + 1) % 16, dat[6] >> 4)
+      self.assertEqual(stw_crc(dat), dat[7])
+
+  def test_one_press_per_real_frame_then_waits(self):
+    stw = self._real(self.REAL[0])
+    self.assertEqual(1, len(self.ctrl.update(self._icbm(80), self._cs(stw, 50))))
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50)))  # same real frame
+    stw = self._real(self.REAL[1])
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50)))  # waiting for the set speed to move
+    stw = self._real(self.REAL[2])
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 55)))  # moved, but too soon
+    stw = self._real(self.REAL[3])
+    self.assertEqual(1, len(self.ctrl.update(self._icbm(80), self._cs(stw, 55))))
+
+  def test_gives_up_on_ignored_presses(self):
+    sent = 0
+    for i in range(80):
+      stw = self._real(self.REAL[i % 4])
+      sent += len(self.ctrl.update(self._icbm(20, "decrease"), self._cs(stw, 30)))  # below the car's minimum
+    self.assertEqual(3, sent)
+
+  def test_no_press_when_driver_or_cruise(self):
+    stw = self._real(self.REAL[0], lever=16)  # the driver is pressing up
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50)))
+    stw = self._real(self.REAL[1])
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50, enabled=False)))
+    stw = self._real(self.REAL[2])
+    self.assertEqual([], self.ctrl.update(self._icbm(80, "none"), self._cs(stw, 50)))
+    stw = self._real(self.REAL[3])
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50, units=None)))
+
+  def test_mph(self):
+    from opendbc.sunnypilot.car.tesla.set_speed_follow import UP_1
+    stw = self._real(self.REAL[0])
+    # 46 mph set, 47 mph target: one +1
+    sends = self.ctrl.update(self._icbm(47 * 1.609344), self._cs(stw, 46 * 1.609344, units="MPH"))
+    self.assertEqual(UP_1, sends[0][1][0] & 0x3F)

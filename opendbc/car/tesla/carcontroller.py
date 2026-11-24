@@ -8,6 +8,8 @@ from opendbc.car.tesla.teslacan_legacy import TeslaCANRaven
 from opendbc.car.tesla.values import CarControllerParams, CANBUS, LEGACY_CARS, CAR
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
+from opendbc.sunnypilot.car.tesla.set_speed_follow import SetSpeedFollowController
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
 def get_safety_CP():
@@ -37,6 +39,10 @@ class CarController(CarControllerBase, CoopSteeringCarController):
       self.tesla_can = TeslaCANRaven(self.packers)
       from opendbc.car.tesla.interface import CarInterface
       self.VM = VehicleModel(CarInterface.get_non_essential_params("TESLA_MODEL_S_HW3"))
+
+    self.set_speed_follow = None
+    if CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
+      self.set_speed_follow = SetSpeedFollowController(CANPacker(dbc_names[Bus.party]))
 
   def update(self, CC, CC_SP, CS, now_nanos):
     CoopSteeringCarController.update(self, self.CP_SP)
@@ -81,6 +87,10 @@ class CarController(CarControllerBase, CoopSteeringCarController):
           can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, CS.out.gasPressed))
         else:
           can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False))
+
+    # The car's cruise set speed follows the speed limit (HW1)
+    if self.set_speed_follow is not None:
+      can_sends.extend(self.set_speed_follow.update(CC_SP.intelligentCruiseButtonManagement, CS))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

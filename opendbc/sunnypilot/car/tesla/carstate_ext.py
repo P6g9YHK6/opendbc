@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import copy
 import math
 from enum import StrEnum
 
@@ -16,6 +17,8 @@ from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 ButtonType = structs.CarState.ButtonEvent.Type
 
 STALK_FWD = 1  # STW_ACTN_RQ.SpdCtrlLvr_Stat
+STALK_UP = (4, 16)    # UP_2ND (to the next 5), UP_1ST (+1)
+STALK_DOWN = (8, 32)  # DN_2ND, DN_1ST
 
 HW1_CARS = (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1)
 CAR_GPS_MAX_AGE_S = 3.  # both messages arrive at about 1Hz
@@ -29,6 +32,13 @@ class CarStateExt:
     self.active_touch_points = 0
     self.stalk_fwd_prev = False
     self.mads_stalk_pressed = False
+
+    # set speed follow: the latest real stalk frame, which a press copies, and the car's speed units
+    self.stw_actn_rq: dict[str, float] = {}
+    self.stw_actn_rq_ts = 0
+    self.speed_units: str | None = None
+    self.stalk_up_prev = False
+    self.stalk_down_prev = False
 
   @staticmethod
   def update_car_gps(ret_sp: structs.CarStateSP, cp_chassis: CANParser) -> None:
@@ -64,6 +74,18 @@ class CarStateExt:
 
     ret.buttonEvents = [*create_button_events(self.mads_stalk_pressed, prev_pressed, {True: ButtonType.lkas})]
 
+  def update_set_speed_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
+    self.stw_actn_rq = copy.copy(cp_chassis.vl["STW_ACTN_RQ"])
+    self.stw_actn_rq_ts = cp_chassis.ts_nanos["STW_ACTN_RQ"]["MC_STW_ACTN_RQ"]
+
+    # the driver's own set speed presses, so the follower can step aside
+    lever = int(self.stw_actn_rq["SpdCtrlLvr_Stat"])
+    up, down = lever in STALK_UP, lever in STALK_DOWN
+    ret.buttonEvents = [*ret.buttonEvents,
+                        *create_button_events(up, self.stalk_up_prev, {True: ButtonType.accelCruise}),
+                        *create_button_events(down, self.stalk_down_prev, {True: ButtonType.decelCruise})]
+    self.stalk_up_prev, self.stalk_down_prev = up, down
+
   def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
     if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
       cp_adas = can_parsers[Bus.adas]
@@ -89,11 +111,15 @@ class CarStateExt:
     if self.CP.carFingerprint in HW1_CARS:
       self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
 
+    if self.CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
+      self.update_set_speed_stalk(ret, can_parsers[Bus.chassis])
+
     cp_party = can_parsers[Bus.party]
 
     cp_ap_party = can_parsers[Bus.ap_party]
 
     speed_units = self.can_define.dv["DI_state"]["DI_speedUnits"].get(int(cp_party.vl["DI_state"]["DI_speedUnits"]), None)
+    self.speed_units = speed_units
     if self.CP.carFingerprint in HW1_CARS:
       ret_sp.speedLimit = self.hw1_speed_limit(cp_ap_party, speed_units)
       return
