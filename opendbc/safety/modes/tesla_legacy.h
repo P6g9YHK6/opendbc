@@ -3,6 +3,35 @@
 
 #include "opendbc/safety/declarations.h"
 
+// HW1 set speed follow: openpilot may move the car's cruise set speed by pressing the stalk up/down. A press is
+// the latest real STW_ACTN_RQ with only the lever, counter (+1) and CRC changed, sent once per real frame.
+static uint8_t tesla_legacy_stw_crc(const uint8_t *dat) {
+  uint8_t crc = 0xFFU;  // CRC-8 SAE J1850 over bytes 0-6
+  for (int i = 0; i < 7; i++) {
+    crc = crc8_update(crc, dat[i], 0x1DU);
+  }
+  return crc ^ 0xFFU;
+}
+
+static bool tesla_legacy_stw_press_valid(const CANPacket_t *msg) {
+  const uint8_t lever = msg->data[0] & 0x3FU;
+  const bool lever_ok = (lever == 4U) || (lever == 8U) || (lever == 16U) || (lever == 32U);  // UP_2ND, DN_2ND, UP_1ST, DN_1ST
+  const bool driver_idle = (safety.tesla_legacy_stw_last[0] & 0x3FU) == 0U;
+
+  bool same = (msg->data[0] & 0xC0U) == (safety.tesla_legacy_stw_last[0] & 0xC0U);
+  for (int i = 1; i < 6; i++) {
+    same = same && (msg->data[i] == safety.tesla_legacy_stw_last[i]);
+  }
+  same = same && ((msg->data[6] & 0x0FU) == (safety.tesla_legacy_stw_last[6] & 0x0FU));
+
+  const uint8_t counter_next = ((safety.tesla_legacy_stw_last[6] >> 4) + 1U) & 0x0FU;
+  const bool counter_ok = (msg->data[6] >> 4) == counter_next;
+  const bool crc_ok = msg->data[7] == tesla_legacy_stw_crc(msg->data);
+
+  return safety_setup.tesla_legacy_set_speed_follow && safety.tesla_legacy_stw_token && safety.controls_allowed && safety.tesla_legacy_cruise_engaged &&
+         lever_ok && driver_idle && same && counter_ok && crc_ok;
+}
+
 
 static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
 
@@ -48,8 +77,17 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
                             (cruise_state == 6) ||  // PRE_FAULT
                             (cruise_state == 7);    // PRE_CANCEL
       safety.vehicle_moving = cruise_state != 3; // STANDSTILL
+      safety.tesla_legacy_cruise_engaged = cruise_engaged;
       pcm_cruise_check(cruise_engaged);
    }
+
+  // STW_ACTN_RQ: the latest real frame, which a set speed press must copy
+  if (safety_setup.tesla_legacy_set_speed_follow && (msg->bus == 0U) && (msg->addr == 0x45U)) {
+    for (int i = 0; i < 8; i++) {
+      safety.tesla_legacy_stw_last[i] = msg->data[i];
+    }
+    safety.tesla_legacy_stw_token = true;
+  }
 
   if (msg->bus == 2U) {
     // DAS_control
@@ -162,6 +200,15 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
     violation |= longitudinal_accel_checks(raw_accel_min, TESLA_LONG_LIMITS);
   }
 
+  // STW_ACTN_RQ: set speed follow presses only
+  if (msg->addr == 0x45U) {
+    if (tesla_legacy_stw_press_valid(msg)) {
+      safety.tesla_legacy_stw_token = false;
+    } else {
+      violation = true;
+    }
+  }
+
   if (violation) {
     tx = false;
   }
@@ -199,6 +246,7 @@ static safety_config tesla_legacy_init(uint16_t param) {
   const int TESLA_FLAG_HW2 = 16;
   const int TESLA_FLAG_HW3 = 32;
   const uint16_t TESLA_PARAM_SP_MADS_STALK = 16;
+  const uint16_t TESLA_PARAM_SP_SET_SPEED_FOLLOW = 32;
 
   // Extract flags
   safety_setup.tesla_legacy_external_panda = GET_FLAG(param, TESLA_FLAG_EXTERNAL_PANDA);
@@ -207,11 +255,17 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety_setup.tesla_legacy_hw3 = GET_FLAG(param, TESLA_FLAG_HW3);
   safety_setup.tesla_legacy_hw1_stock_long = safety_setup.tesla_legacy_hw1 && !GET_FLAG(param, TESLA_FLAG_LONG_CONTROL);
   safety_setup.tesla_legacy_mads_stalk = safety_setup.tesla_legacy_hw1 && GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_MADS_STALK);
+  safety_setup.tesla_legacy_set_speed_follow = safety_setup.tesla_legacy_hw1 && GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_SET_SPEED_FOLLOW);
 
   // Initialize state variables
   safety.tesla_legacy_stock_aeb = false;
   safety.tesla_legacy_stock_lkas = false;
   safety.tesla_legacy_stock_lkas_prev = false;
+  safety.tesla_legacy_cruise_engaged = false;
+  safety.tesla_legacy_stw_token = false;
+  for (int i = 0; i < 8; i++) {
+    safety.tesla_legacy_stw_last[i] = 0U;
+  }
   safety_setup.tesla_legacy_chassis_bus = 0U;
   safety_setup.tesla_legacy_di_torque1_msg = 0x106U;
 
@@ -231,11 +285,13 @@ static safety_config tesla_legacy_init(uint16_t param) {
   static const CanMsg TESLA_TX_LEGACY_HW1_MSGS[] = {
     {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
     {0x2b9, 0, 8, .check_relay = true, .disable_static_blocking = true},  // DAS_control
+    {0x45, 0, 8, .check_relay = false},                                   // STW_ACTN_RQ (set speed follow)
   };
 
   static const CanMsg TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS[] = {
     {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
     {0x2b9, 0, 8, .check_relay = false, .disable_static_blocking = true},  // DAS_control (for cancel)
+    {0x45, 0, 8, .check_relay = false},                                    // STW_ACTN_RQ (set speed follow)
   };
 
   // Define RX check arrays (keeping them as is)
