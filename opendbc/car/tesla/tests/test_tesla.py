@@ -304,3 +304,11 @@ class TestSetSpeedFollow(unittest.TestCase):
     # 46 mph set, 47 mph target: one +1
     sends = self.ctrl.update(self._icbm(47 * 1.609344), self._cs(stw, 46 * 1.609344, units="MPH"))
     self.assertEqual(UP_1, sends[0][1][0] & 0x3F)
+
+
+class TestFollowDistanceDial(unittest.TestCase):
+  def test_matches_the_dbc(self):
+    from opendbc.sunnypilot.car.tesla.carstate_ext import FOLLOW_DISTANCE
+    from opendbc.can import CANDefine
+    dv = CANDefine("tesla_can").dv["STW_ACTN_RQ"]["DTR_Dist_Rq"]
+    self.assertEqual({raw: f"ACC_DIST_{n}" for raw, n in FOLLOW_DISTANCE.items()}, {k: v for k, v in dv.items() if v != "SNA"})

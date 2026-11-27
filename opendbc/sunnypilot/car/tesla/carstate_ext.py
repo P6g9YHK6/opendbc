@@ -17,6 +17,7 @@ from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 ButtonType = structs.CarState.ButtonEvent.Type
 
 STALK_FWD = 1  # STW_ACTN_RQ.SpdCtrlLvr_Stat
+FOLLOW_DISTANCE = {0: 1, 33: 2, 66: 3, 100: 4, 133: 5, 166: 6, 200: 7}  # STW_ACTN_RQ.DTR_Dist_Rq, 255 is SNA
 STALK_UP = (4, 16)    # UP_2ND (to the next 5), UP_1ST (+1)
 STALK_DOWN = (8, 32)  # DN_2ND, DN_1ST
 
@@ -110,6 +111,7 @@ class CarStateExt:
 
     if self.CP.carFingerprint in HW1_CARS:
       self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
+      ret_sp.accFollowDistance = FOLLOW_DISTANCE.get(int(can_parsers[Bus.chassis].vl["STW_ACTN_RQ"]["DTR_Dist_Rq"]), 0)
 
     if self.CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
       self.update_set_speed_stalk(ret, can_parsers[Bus.chassis])

@@ -171,3 +171,4 @@ class CarStateSP:
   carGpsLongitude: float = auto_field()
   carGpsBearing: float = auto_field()
   carGpsAccuracy: float = auto_field()
+  accFollowDistance: int = auto_field()
