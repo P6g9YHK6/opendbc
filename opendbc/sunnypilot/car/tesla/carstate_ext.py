@@ -16,7 +16,8 @@ from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
-STALK_FWD = 1  # STW_ACTN_RQ.SpdCtrlLvr_Stat
+STALK_FWD = 1  # STW_ACTN_RQ.SpdCtrlLvr_Stat: push away
+STALK_RWD = 2  # pull
 FOLLOW_DISTANCE = {0: 1, 33: 2, 66: 3, 100: 4, 133: 5, 166: 6, 200: 7}  # STW_ACTN_RQ.DTR_Dist_Rq, 255 is SNA
 STALK_UP = (4, 16)    # UP_2ND (to the next 5), UP_1ST (+1)
 STALK_DOWN = (8, 32)  # DN_2ND, DN_1ST
@@ -32,7 +33,10 @@ class CarStateExt:
 
     self.active_touch_points = 0
     self.stalk_fwd_prev = False
-    self.mads_stalk_pressed = False
+    self.stalk_rwd_prev = False
+    self.stalk_pull_pressed = False
+    self.side_button_prev: int | None = None
+    self.lkas_pressed_prev = False
 
     # set speed follow: the latest real stalk frame, which a press copies, and the car's speed units
     self.stw_actn_rq: dict[str, float] = {}
@@ -63,17 +67,30 @@ class CarStateExt:
     ret_sp.carGpsBearing = cp_chassis.vl["UI_gpsVehicleSpeed"]["UI_gpsVehicleHeading"] if heading_fresh else -1.
 
   def update_mads_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
-    # Must match the panda (tesla_legacy.h): only a fresh push while cruise is not engaged counts, so
-    # the push that cancels cruise doesn't also toggle MADS once cruise drops with the stalk still held.
-    stalk_fwd = cp_chassis.vl["STW_ACTN_RQ"]["SpdCtrlLvr_Stat"] == STALK_FWD
-    prev_pressed = self.mads_stalk_pressed
-    if not stalk_fwd:
-      self.mads_stalk_pressed = False
-    elif not self.stalk_fwd_prev and not ret.cruiseState.enabled:
-      self.mads_stalk_pressed = True
-    self.stalk_fwd_prev = stalk_fwd
+    # HW1 stalk scheme, must match the panda (tesla_legacy.h):
+    # - steering on (lkas): a fresh pull while cruise is engaged, or a press of the side button, which flips
+    #   VSL_Enbl_Rq on every press. A pull with cruise off only engages cruise, without steering.
+    # - everything off (cancel): pushing the stalk away
+    stw = cp_chassis.vl["STW_ACTN_RQ"]
+    lever = int(stw["SpdCtrlLvr_Stat"])
+    stalk_fwd = lever == STALK_FWD
+    stalk_rwd = lever == STALK_RWD
 
-    ret.buttonEvents = [*create_button_events(self.mads_stalk_pressed, prev_pressed, {True: ButtonType.lkas})]
+    if not stalk_rwd:
+      self.stalk_pull_pressed = False
+    elif not self.stalk_rwd_prev and ret.cruiseState.enabled:
+      self.stalk_pull_pressed = True
+    self.stalk_rwd_prev = stalk_rwd
+
+    side_button = int(stw["VSL_Enbl_Rq"])
+    side_pressed = self.side_button_prev is not None and side_button != self.side_button_prev
+    self.side_button_prev = side_button
+
+    lkas_pressed = self.stalk_pull_pressed or side_pressed
+    ret.buttonEvents = [*create_button_events(lkas_pressed, self.lkas_pressed_prev, {True: ButtonType.lkas}),
+                        *create_button_events(stalk_fwd, self.stalk_fwd_prev, {True: ButtonType.cancel})]
+    self.lkas_pressed_prev = lkas_pressed
+    self.stalk_fwd_prev = stalk_fwd
 
   def update_set_speed_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
     self.stw_actn_rq = copy.copy(cp_chassis.vl["STW_ACTN_RQ"])

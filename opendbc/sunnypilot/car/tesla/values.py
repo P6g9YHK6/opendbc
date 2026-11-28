@@ -13,7 +13,7 @@ class TeslaFlagsSP(IntFlag):
   MADS_SCREEN_BUTTON_3_FINGER = 4
   MADS_SCREEN_BUTTON_4_FINGER = 8
   MADS_SCREEN_BUTTON_5_FINGER = 16
-  MADS_STALK = 32  # HW1: pushing the cruise stalk away toggles MADS while cruise is not engaged
+  MADS_STALK = 32  # HW1: the cruise stalk switches steering (pull with cruise on, side button) and push ends everything
   SET_SPEED_FOLLOW = 64  # HW1: openpilot presses the cruise stalk so the car's set speed follows the speed limit
 
 

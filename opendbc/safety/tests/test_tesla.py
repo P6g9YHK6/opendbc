@@ -532,10 +532,10 @@ class TestTeslaLegacyHW1MadsStalk(unittest.TestCase):
   STALK_IDLE, STALK_FWD, STALK_RWD = 0, 1, 2
   UNAVAILABLE, NOT_PRESSED, PRESSED = -1, 0, 1
 
-  def _init_safety(self, param_sp):
+  def _init_safety(self, param_sp, hw=TeslaSafetyFlags.FLAG_HW1):
     self.safety = libsafety_py.libsafety
     self.safety.set_current_safety_param_sp(param_sp)
-    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(TeslaSafetyFlags.FLAG_HW1)))
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(hw)))
     self.safety.init_tests()
     self.safety.set_mads_button_press(self.UNAVAILABLE)
     self.safety.set_mads_params(True, False, False)
@@ -544,73 +544,137 @@ class TestTeslaLegacyHW1MadsStalk(unittest.TestCase):
   def setUp(self):
     self._init_safety(TeslaSafetyFlagsSP.MADS_STALK)
 
-  def _stalk(self, lever):
-    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([lever]) + bytes(7))))
+  def _stalk(self, lever, side_button=0, bus=0):
+    return self.safety.safety_rx_hook(common.make_msg(bus, 0x45, 8, bytes([lever | (side_button << 6)]) + bytes(7)))
 
   def _cruise(self, engaged):
     cruise_state = 2 if engaged else 1  # ENABLED, STANDBY
     self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, cruise_state << 4]) + bytes(6))))
 
-  def test_push_toggles_when_cruise_not_engaged(self):
+  def _wheel(self, hands_on_level):
+    dat = bytearray(8)
+    dat[4] = hands_on_level << 6
+    dat[6] = 1 << 5  # eacStatus
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x370, 8, bytes(dat))))
+
+  def test_pull_with_cruise_engaged_enables_steering(self):
+    self._cruise(True)
+    self.assertTrue(self._stalk(self.STALK_IDLE))
+    self.safety.set_controls_allowed_lateral(False)
+    self.assertTrue(self._stalk(self.STALK_RWD))
+    self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
+    self.assertTrue(self._stalk(self.STALK_IDLE))
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_pull_with_cruise_off_is_not_a_press(self):
     self._cruise(False)
     self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_RWD)
     self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
     self.assertFalse(self.safety.get_controls_allowed_lateral())
 
-    self._stalk(self.STALK_FWD)
-    self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
-    self._stalk(self.STALK_IDLE)
-    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
-    self.assertTrue(self.safety.get_controls_allowed_lateral())
-    self.assertFalse(self.safety.get_controls_allowed())
-
-  def test_push_ignored_while_cruise_engaged(self):
-    self._cruise(True)
-    self._stalk(self.STALK_IDLE)
-    self._stalk(self.STALK_FWD)
-    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
-
-  def test_cruise_cancel_push_does_not_toggle(self):
-    # the push cancels cruise and DI_state drops while the stalk is still held
-    self._cruise(True)
-    self._stalk(self.STALK_IDLE)
-    self._stalk(self.STALK_FWD)
+  def test_pull_that_engages_cruise_is_not_a_press(self):
+    # cruise comes on while the stalk is still pulled: only a second, separate pull counts
     self._cruise(False)
-    self._stalk(self.STALK_FWD)
-    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
-
-    # a separate push after releasing does count
     self._stalk(self.STALK_IDLE)
-    self._stalk(self.STALK_FWD)
+    self._stalk(self.STALK_RWD)
+    self._cruise(True)
+    self._stalk(self.STALK_RWD)
+    self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_RWD)
     self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
+
+  def test_side_button_press_enables_steering(self):
+    for cruise in (False, True):
+      with self.subTest(cruise=cruise):
+        self.setUp()
+        self._cruise(cruise)
+        # the first frame only gives the button's starting value
+        self._stalk(self.STALK_IDLE, side_button=1)
+        self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+        self.safety.set_controls_allowed_lateral(False)
+
+        # every press flips the bit and stays there
+        for side_button in (0, 1, 0):
+          self._stalk(self.STALK_IDLE, side_button=side_button)
+          self.assertEqual(self.PRESSED, self.safety.get_mads_button_press())
+          self._stalk(self.STALK_IDLE, side_button=side_button)
+          self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+        self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_push_is_not_a_press(self):
+    for cruise in (False, True):
+      with self.subTest(cruise=cruise):
+        self.setUp()
+        self._cruise(cruise)
+        self._stalk(self.STALK_IDLE)
+        self._stalk(self.STALK_FWD)
+        self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+        self._stalk(self.STALK_IDLE)
+        self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
 
   def test_other_stalk_positions_ignored(self):
-    self._cruise(False)
-    for lever in (self.STALK_RWD, 4, 8, 16, 32):
+    self._cruise(True)
+    for lever in (self.STALK_FWD, 4, 8, 16, 32):
       with self.subTest(lever=lever):
         self._stalk(self.STALK_IDLE)
         self._stalk(lever)
         self.assertEqual(self.NOT_PRESSED, self.safety.get_mads_button_press())
+
+  def test_wheel_turn_ends_steering_only(self):
+    self._cruise(False)
+    self._cruise(True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.safety.set_controls_allowed_lateral(True)
+
+    self._wheel(3)
     self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.assertTrue(self.safety.get_controls_allowed())
+
+    # holding the wheel doesn't block a new request, and a lighter grip doesn't end it
+    self._wheel(3)
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_RWD)
+    self._stalk(self.STALK_IDLE)
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+    for level in (0, 1, 2):
+      self._wheel(level)
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    # only a new firm turn ends it again
+    self._wheel(3)
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_wheel_turn_without_flag_ends_everything(self):
+    self._init_safety(0)
+    self._cruise(False)
+    self._cruise(True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._wheel(3)
+    self.assertFalse(self.safety.get_controls_allowed())
 
   def test_wrong_bus_ignored(self):
-    self._cruise(False)
-    self.safety.safety_rx_hook(common.make_msg(2, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self._cruise(True)
+    self._stalk(self.STALK_IDLE, bus=2)
+    self._stalk(self.STALK_RWD, bus=2)
     self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
 
   def test_flag_not_set_ignores_stalk(self):
     self._init_safety(0)
-    self._cruise(False)
-    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self._cruise(True)
+    self._stalk(self.STALK_IDLE)
+    self._stalk(self.STALK_RWD)
+    self._stalk(self.STALK_IDLE, side_button=1)
     self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
-    self.assertFalse(self.safety.get_controls_allowed_lateral())
 
   def test_only_hw1_uses_stalk(self):
-    self.safety.set_current_safety_param_sp(TeslaSafetyFlagsSP.MADS_STALK)
-    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(TeslaSafetyFlags.FLAG_HW2)))
-    self.safety.init_tests()
-    self.safety.set_mads_button_press(self.UNAVAILABLE)
-    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_FWD]) + bytes(7)))
+    self._init_safety(TeslaSafetyFlagsSP.MADS_STALK, hw=TeslaSafetyFlags.FLAG_HW2)
+    self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, 2 << 4]) + bytes(6)))
+    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_IDLE]) + bytes(7)))
+    self.safety.safety_rx_hook(common.make_msg(0, 0x45, 8, bytes([self.STALK_RWD]) + bytes(7)))
     self.assertEqual(self.UNAVAILABLE, self.safety.get_mads_button_press())
 
 
