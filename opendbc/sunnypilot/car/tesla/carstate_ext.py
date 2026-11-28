@@ -66,7 +66,7 @@ class CarStateExt:
     heading_fresh = heading_ts != 0 and (now - heading_ts) * 1e-9 <= CAR_GPS_MAX_AGE_S
     ret_sp.carGpsBearing = cp_chassis.vl["UI_gpsVehicleSpeed"]["UI_gpsVehicleHeading"] if heading_fresh else -1.
 
-  def update_mads_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
+  def update_mads_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> list[structs.CarState.ButtonEvent]:
     # HW1 stalk scheme, must match the panda (tesla_legacy.h):
     # - steering on (lkas): a fresh pull while cruise is engaged, or a press of the side button, which flips
     #   VSL_Enbl_Rq on every press. A pull with cruise off only engages cruise, without steering.
@@ -87,24 +87,35 @@ class CarStateExt:
     self.side_button_prev = side_button
 
     lkas_pressed = self.stalk_pull_pressed or side_pressed
-    ret.buttonEvents = [*create_button_events(lkas_pressed, self.lkas_pressed_prev, {True: ButtonType.lkas}),
-                        *create_button_events(stalk_fwd, self.stalk_fwd_prev, {True: ButtonType.cancel})]
+    events = [*create_button_events(lkas_pressed, self.lkas_pressed_prev, {True: ButtonType.lkas}),
+              *create_button_events(stalk_fwd, self.stalk_fwd_prev, {True: ButtonType.cancel})]
     self.lkas_pressed_prev = lkas_pressed
     self.stalk_fwd_prev = stalk_fwd
+    return events
 
-  def update_set_speed_stalk(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
+  def update_set_speed_stalk(self, cp_chassis: CANParser) -> list[structs.CarState.ButtonEvent]:
     self.stw_actn_rq = copy.copy(cp_chassis.vl["STW_ACTN_RQ"])
     self.stw_actn_rq_ts = cp_chassis.ts_nanos["STW_ACTN_RQ"]["MC_STW_ACTN_RQ"]
 
     # the driver's own set speed presses, so the follower can step aside
     lever = int(self.stw_actn_rq["SpdCtrlLvr_Stat"])
     up, down = lever in STALK_UP, lever in STALK_DOWN
-    ret.buttonEvents = [*ret.buttonEvents,
-                        *create_button_events(up, self.stalk_up_prev, {True: ButtonType.accelCruise}),
-                        *create_button_events(down, self.stalk_down_prev, {True: ButtonType.decelCruise})]
+    events = [*create_button_events(up, self.stalk_up_prev, {True: ButtonType.accelCruise}),
+              *create_button_events(down, self.stalk_down_prev, {True: ButtonType.decelCruise})]
     self.stalk_up_prev, self.stalk_down_prev = up, down
+    return events
+
+  def update_button_events(self, ret: structs.CarState, cp_chassis: CANParser, events: list[structs.CarState.ButtonEvent]) -> None:
+    # carState is a capnp builder: assign the list once. Re-reading ret.buttonEvents to append to it copies events
+    # from a list that the assignment replaces, and they come out blank (unknown, not pressed).
+    if self.CP_SP.flags & TeslaFlagsSP.MADS_STALK:
+      events = [*events, *self.update_mads_stalk(ret, cp_chassis)]
+    if self.CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
+      events = [*events, *self.update_set_speed_stalk(cp_chassis)]
+    ret.buttonEvents = events
 
   def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
+    button_events: list[structs.CarState.ButtonEvent] = []
     if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
       cp_adas = can_parsers[Bus.adas]
 
@@ -120,18 +131,16 @@ class CarStateExt:
         finger_count = 5
 
       if finger_count is not None:
-        ret.buttonEvents = [*create_button_events(self.active_touch_points, prev_active_touch_points,
-                                                  {finger_count: ButtonType.lkas})]
+        button_events = create_button_events(self.active_touch_points, prev_active_touch_points, {finger_count: ButtonType.lkas})
 
-    if self.CP_SP.flags & TeslaFlagsSP.MADS_STALK:
-      self.update_mads_stalk(ret, can_parsers[Bus.chassis])
+    if self.CP_SP.flags & (TeslaFlagsSP.MADS_STALK | TeslaFlagsSP.SET_SPEED_FOLLOW):
+      self.update_button_events(ret, can_parsers[Bus.chassis], button_events)
+    elif button_events:
+      ret.buttonEvents = button_events
 
     if self.CP.carFingerprint in HW1_CARS:
       self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
       ret_sp.accFollowDistance = FOLLOW_DISTANCE.get(int(can_parsers[Bus.chassis].vl["STW_ACTN_RQ"]["DTR_Dist_Rq"]), 0)
-
-    if self.CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
-      self.update_set_speed_stalk(ret, can_parsers[Bus.chassis])
 
     cp_party = can_parsers[Bus.party]
 
