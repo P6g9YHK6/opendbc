@@ -110,8 +110,7 @@ class TestMadsStalk(unittest.TestCase):
       ret = CarState()
       ret.cruiseState.enabled = cruise_enabled
       parser = SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": lever, "VSL_Enbl_Rq": side_button}})
-      ext.update_mads_stalk(ret, parser)
-      return [(be.type, be.pressed) for be in ret.buttonEvents]
+      return [(be.type, be.pressed) for be in ext.update_mads_stalk(ret, parser)]
 
     lkas, cancel = CarState.ButtonEvent.Type.lkas, CarState.ButtonEvent.Type.cancel
     self.assertEqual([], step(0))
@@ -145,8 +144,30 @@ class TestMadsStalk(unittest.TestCase):
     for side_button in (0, 1):
       ext = CarStateExt(CarParams(), CarParamsSP())
       ret = CarState()
-      ext.update_mads_stalk(ret, SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": 0, "VSL_Enbl_Rq": side_button}}))
-      self.assertEqual([], list(ret.buttonEvents))
+      self.assertEqual([], ext.update_mads_stalk(ret, SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": 0, "VSL_Enbl_Rq": side_button}})))
+
+  def test_events_survive_with_set_speed_follow(self):
+    # carState is a capnp builder: both stalk features add events and none may come out blank
+    CP_SP = CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.MADS_STALK.value | TeslaFlagsSP.SET_SPEED_FOLLOW.value
+    ext = CarStateExt(CarParams(), CP_SP)
+
+    def step(lever, side_button=1):
+      ret = CarState()
+      ret.cruiseState.enabled = True
+      parser = SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": lever, "VSL_Enbl_Rq": side_button}},
+                               ts_nanos={"STW_ACTN_RQ": {"MC_STW_ACTN_RQ": 0}})
+      ext.update_button_events(ret, parser, [])
+      return [(be.type, be.pressed) for be in ret.buttonEvents]
+
+    lkas, cancel, accel = (CarState.ButtonEvent.Type.lkas, CarState.ButtonEvent.Type.cancel,
+                           CarState.ButtonEvent.Type.accelCruise)
+    self.assertEqual([], step(0))
+    self.assertEqual([(lkas, True)], step(2))
+    self.assertEqual([(lkas, False)], step(0))
+    self.assertEqual([(lkas, True)], step(0, side_button=0))
+    self.assertEqual([(lkas, False), (accel, True)], step(4, side_button=0))
+    self.assertEqual([(cancel, True), (accel, False)], step(1, side_button=0))
 
 
 class TestHW1Longitudinal(unittest.TestCase):
