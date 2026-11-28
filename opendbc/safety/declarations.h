@@ -354,6 +354,11 @@ typedef struct {
   bool tesla_legacy_stock_lkas;
   bool tesla_legacy_stock_lkas_prev;
   bool tesla_legacy_cruise_engaged;
+  bool tesla_legacy_stalk_rwd_prev;
+  bool tesla_legacy_stalk_pull_pressed;
+  bool tesla_legacy_side_button_seen;
+  bool tesla_legacy_side_button_prev;
+  bool tesla_legacy_wheel_disengage_prev;
   uint8_t tesla_legacy_stw_last[8];  // the latest real STW_ACTN_RQ, which a set speed press must copy
   bool tesla_legacy_stw_token;       // a real frame arrived and hasn't been followed by a press yet
 

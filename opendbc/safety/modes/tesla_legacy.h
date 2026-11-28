@@ -46,7 +46,17 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
     const int eac_error_code = msg->data[2] >> 4;  // eacErrorCode
 
     // Disengage on normal user override, or if high angle rate fault from user overriding extremely quickly
-    safety.steering_disengage = (hands_on_level >= 3) || ((eac_status == 0) && (eac_error_code == 9));
+    const bool wheel_disengage = (hands_on_level >= 3) || ((eac_status == 0) && (eac_error_code == 9));
+    if (safety_setup.tesla_legacy_mads_stalk) {
+      // HW1 stalk scheme: only steering ends, cruise stays
+      if (wheel_disengage && !safety.tesla_legacy_wheel_disengage_prev) {
+        mads_exit_controls(MADS_DISENGAGE_REASON_STEERING_DISENGAGE);
+      }
+      safety.tesla_legacy_wheel_disengage_prev = wheel_disengage;
+      safety.steering_disengage = false;
+    } else {
+      safety.steering_disengage = wheel_disengage;
+    }
   }
 
   // Vehicle speed (ESP_B: ESP_vehicleSpeed)
@@ -87,6 +97,27 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
       safety.tesla_legacy_stw_last[i] = msg->data[i];
     }
     safety.tesla_legacy_stw_token = true;
+  }
+
+  // HW1 stalk scheme: steering is turned on by a fresh pull of the cruise stalk while cruise is engaged, or by the
+  // stalk's side button (VSL_Enbl_Rq flips on every press). A pull with cruise off only engages cruise. Turning
+  // steering off follows openpilot through the heartbeat, and a firm wheel turn only ends steering, cruise stays.
+  if (safety_setup.tesla_legacy_mads_stalk && (msg->bus == 0U) && (msg->addr == 0x45U)) {
+    const bool stalk_rwd = (msg->data[0] & 0x3FU) == 2U;  // RWD (pull)
+    if (!stalk_rwd) {
+      safety.tesla_legacy_stalk_pull_pressed = false;
+    } else if (!safety.tesla_legacy_stalk_rwd_prev && safety.tesla_legacy_cruise_engaged) {
+      safety.tesla_legacy_stalk_pull_pressed = true;
+    } else {
+    }
+    safety.tesla_legacy_stalk_rwd_prev = stalk_rwd;
+
+    const bool side_button = GET_BIT(msg, 6U);
+    const bool side_pressed = safety.tesla_legacy_side_button_seen && (side_button != safety.tesla_legacy_side_button_prev);
+    safety.tesla_legacy_side_button_seen = true;
+    safety.tesla_legacy_side_button_prev = side_button;
+
+    safety.mads_button_press = (safety.tesla_legacy_stalk_pull_pressed || side_pressed) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
   }
 
   if (msg->bus == 2U) {
@@ -262,6 +293,11 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety.tesla_legacy_stock_lkas = false;
   safety.tesla_legacy_stock_lkas_prev = false;
   safety.tesla_legacy_cruise_engaged = false;
+  safety.tesla_legacy_stalk_rwd_prev = false;
+  safety.tesla_legacy_stalk_pull_pressed = false;
+  safety.tesla_legacy_side_button_seen = false;
+  safety.tesla_legacy_side_button_prev = false;
+  safety.tesla_legacy_wheel_disengage_prev = false;
   safety.tesla_legacy_stw_token = false;
   for (int i = 0; i < 8; i++) {
     safety.tesla_legacy_stw_last[i] = 0U;

@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
-from opendbc.car.structs import CarParams, CarParamsSP, CarStateSP as CarStateSP_
+from opendbc.car.structs import CarParams, CarParamsSP, CarState, CarStateSP as CarStateSP_
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
@@ -100,6 +100,53 @@ class TestMadsStalk(unittest.TestCase):
         ret = self._params_sp(candidate, addrs)
         self.assertEqual(expected, bool(ret.flags & TeslaFlagsSP.MADS_STALK))
         self.assertEqual(expected, bool(ret.safetyParam & TeslaSafetyFlagsSP.MADS_STALK))
+
+  def test_button_events(self):
+    CP_SP = CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.MADS_STALK.value
+    ext = CarStateExt(CarParams(), CP_SP)
+
+    def step(lever, cruise_enabled=False, side_button=1):
+      ret = CarState()
+      ret.cruiseState.enabled = cruise_enabled
+      parser = SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": lever, "VSL_Enbl_Rq": side_button}})
+      ext.update_mads_stalk(ret, parser)
+      return [(be.type, be.pressed) for be in ret.buttonEvents]
+
+    lkas, cancel = CarState.ButtonEvent.Type.lkas, CarState.ButtonEvent.Type.cancel
+    self.assertEqual([], step(0))
+
+    # a pull with cruise off only engages cruise, also once cruise comes on with the stalk still pulled
+    self.assertEqual([], step(2))
+    self.assertEqual([], step(2, cruise_enabled=True))
+    self.assertEqual([], step(0, cruise_enabled=True))
+
+    # a new pull with cruise on turns steering on
+    self.assertEqual([(lkas, True)], step(2, cruise_enabled=True))
+    self.assertEqual([], step(2, cruise_enabled=True))
+    self.assertEqual([(lkas, False)], step(0, cruise_enabled=True))
+
+    # the side button flips its bit on every press: one short press each time, cruise on or off
+    for cruise_enabled, side_button in ((False, 0), (False, 1), (True, 0)):
+      self.assertEqual([(lkas, True)], step(0, cruise_enabled, side_button))
+      self.assertEqual([(lkas, False)], step(0, cruise_enabled, side_button))
+
+    # pushing away is cancel (everything off), cruise on or off
+    for cruise_enabled in (False, True):
+      self.assertEqual([(cancel, True)], step(1, cruise_enabled, side_button=0))
+      self.assertEqual([], step(1, cruise_enabled, side_button=0))
+      self.assertEqual([(cancel, False)], step(0, cruise_enabled, side_button=0))
+
+    # speed up/down are neither
+    for lever in (4, 8, 16, 32):
+      self.assertEqual([], step(lever, cruise_enabled=True, side_button=0))
+
+  def test_side_button_starting_value_is_not_a_press(self):
+    for side_button in (0, 1):
+      ext = CarStateExt(CarParams(), CarParamsSP())
+      ret = CarState()
+      ext.update_mads_stalk(ret, SimpleNamespace(vl={"STW_ACTN_RQ": {"SpdCtrlLvr_Stat": 0, "VSL_Enbl_Rq": side_button}}))
+      self.assertEqual([], list(ret.buttonEvents))
 
 
 class TestHW1Longitudinal(unittest.TestCase):
