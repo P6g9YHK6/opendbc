@@ -25,6 +25,20 @@ STALK_DOWN = (8, 32)  # DN_2ND, DN_1ST
 HW1_CARS = (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1)
 CAR_GPS_MAX_AGE_S = 3.  # both messages arrive at about 1Hz
 
+# Blind spots from the ultrasonic parking sensors (PARK_sdiFront/PARK_sdiRear, 25Hz, cm, 500 = nothing, 511 = off).
+# Only the side facing sensors keep reading at speed, these are the ones used. Checked on a Model S HW1 only.
+BSM_CARS = (CAR.TESLA_MODEL_S_HW1,)
+BSM_SENSORS = {
+  "left": (("PARK_sdiFront", "PARK_sdiFrontLeftCorner"), ("PARK_sdiRear", "PARK_sdiRearLeftCorner"),
+           ("PARK_sdiRear", "PARK_sdiRearLeft")),
+  "right": (("PARK_sdiFront", "PARK_sdiFrontRightCorner"), ("PARK_sdiRear", "PARK_sdiRearRightCorner"),
+            ("PARK_sdiRear", "PARK_sdiRearRight")),
+}
+BSM_MIN_CM, BSM_MAX_CM = 20, 300  # below 20 is not a real reading, 300 covers a car in the next lane
+BSM_CONFIRM_FRAMES = 2  # new sensor frames in a row that must see something, so one bad echo does nothing
+BSM_HOLD_S = 1.5  # keep the flag a little, the corner sensors don't see the middle of the car
+BSM_MAX_AGE_S = 0.5  # older sensor frames count as nothing
+
 
 class CarStateExt:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
@@ -44,6 +58,36 @@ class CarStateExt:
     self.speed_units: str | None = None
     self.stalk_up_prev = False
     self.stalk_down_prev = False
+
+    # blind spots, per side: last sensor frame time seen, close frames in a row, last time it was confirmed
+    self.bsm_frame_ts = {side: 0 for side in BSM_SENSORS}
+    self.bsm_close_frames = {side: 0 for side in BSM_SENSORS}
+    self.bsm_seen_nanos = {side: 0 for side in BSM_SENSORS}
+
+  def update_blind_spot(self, side: str, cp_chassis: CANParser) -> bool:
+    now = cp_chassis._last_update_nanos
+    frame_ts, close = 0, False
+    for msg, sig in BSM_SENSORS[side]:
+      ts = cp_chassis.ts_nanos[msg][sig]
+      if ts == 0 or (now - ts) * 1e-9 > BSM_MAX_AGE_S:
+        continue
+      frame_ts = max(frame_ts, ts)
+      close = close or BSM_MIN_CM <= cp_chassis.vl[msg][sig] <= BSM_MAX_CM
+
+    if frame_ts == 0:  # no fresh sensor data, nothing is seen
+      self.bsm_close_frames[side] = 0
+    elif frame_ts != self.bsm_frame_ts[side]:
+      self.bsm_frame_ts[side] = frame_ts
+      self.bsm_close_frames[side] = self.bsm_close_frames[side] + 1 if close else 0
+
+    if self.bsm_close_frames[side] >= BSM_CONFIRM_FRAMES:
+      self.bsm_seen_nanos[side] = now
+    seen = self.bsm_seen_nanos[side]
+    return seen != 0 and (now - seen) * 1e-9 <= BSM_HOLD_S
+
+  def update_blind_spots(self, ret: structs.CarState, cp_chassis: CANParser) -> None:
+    ret.leftBlindspot = self.update_blind_spot("left", cp_chassis)
+    ret.rightBlindspot = self.update_blind_spot("right", cp_chassis)
 
   @staticmethod
   def update_car_gps(ret_sp: structs.CarStateSP, cp_chassis: CANParser) -> None:
@@ -141,6 +185,8 @@ class CarStateExt:
     if self.CP.carFingerprint in HW1_CARS:
       self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
       ret_sp.accFollowDistance = FOLLOW_DISTANCE.get(int(can_parsers[Bus.chassis].vl["STW_ACTN_RQ"]["DTR_Dist_Rq"]), 0)
+    if self.CP.carFingerprint in BSM_CARS:
+      self.update_blind_spots(ret, can_parsers[Bus.chassis])
 
     cp_party = can_parsers[Bus.party]
 
@@ -183,8 +229,11 @@ class CarStateExt:
 
   @staticmethod
   def get_chassis_messages(CP: structs.CarParams) -> list[tuple[str, float]]:
-    # no alive check: these only drive map features, and must never cause a CAN error
-    return [("MCU_locationStatus", math.nan), ("UI_gpsVehicleSpeed", math.nan)] if CP.carFingerprint in HW1_CARS else []
+    # no alive check: these only drive map and blind spot features, and must never cause a CAN error
+    messages = [("MCU_locationStatus", math.nan), ("UI_gpsVehicleSpeed", math.nan)] if CP.carFingerprint in HW1_CARS else []
+    if CP.carFingerprint in BSM_CARS:
+      messages += [("PARK_sdiFront", math.nan), ("PARK_sdiRear", math.nan)]
+    return messages
 
   @staticmethod
   def get_parser(CP: structs.CarParams, CP_SP: structs.CarParamsSP) -> dict[StrEnum, CANParser]:

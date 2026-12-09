@@ -868,6 +868,40 @@ BO_ 782 PARK_status2: 8 PARK
  SG_ PARK_status2Counter : 52|4@1+ (1,0) [0|0] "" GTW,DAS
  SG_ PARK_status2Checksum : 56|8@1+ (1,0) [0|0] "" GTW
 
+BO_ 526 PARK_sdiFront: 8 PARK
+ SG_ PARK_sdiFrontLeftCorner : 0|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontLeft : 9|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontLeftCenter : 18|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontRightCenter : 27|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontRight : 36|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontRightCorner : 45|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiFrontCounter : 54|2@1+ (1,0) [0|3] "" DAS,GTW
+ SG_ PARK_sdiFrontChecksum : 56|8@1+ (1,0) [0|255] "" DAS,GTW
+
+BO_ 558 PARK_sdiRear: 8 PARK
+ SG_ PARK_sdiRearRightCorner : 0|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearRight : 9|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearRightCenter : 18|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearLeftCenter : 27|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearLeft : 36|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearLeftCorner : 45|9@1+ (1,0) [0|511] "cm" DAS,GTW
+ SG_ PARK_sdiRearCounter : 54|2@1+ (1,0) [0|3] "" DAS,GTW
+ SG_ PARK_sdiRearChecksum : 56|8@1+ (1,0) [0|255] "" DAS,GTW
+
+BO_ 542 PARK_sdi21E: 8 PARK
+ SG_ PARK_sdi21ERaw0 : 0|32@1+ (1,0) [0|4294967295] "" DAS,GTW
+ SG_ PARK_sdi21ERaw1 : 32|32@1+ (1,0) [0|4294967295] "" DAS,GTW
+
+BO_ 574 PARK_sdi23E: 8 PARK
+ SG_ PARK_sdi23ERaw0 : 0|32@1+ (1,0) [0|4294967295] "" DAS,GTW
+ SG_ PARK_sdi23ERaw1 : 32|32@1+ (1,0) [0|4294967295] "" DAS,GTW
+
+CM_ BO_ 526 "Front ultrasonic distances, left to right, about 25Hz. 500 = nothing in range, 511 = sensor off. Above about 15 km/h only the two corners keep reading. Checksum: the usual Tesla sum (address bytes plus data bytes 0-6). Decoded from a Model S HW1, 2026-11-30.";
+CM_ BO_ 558 "Rear ultrasonic distances, right to left (the opposite order of the front), about 25Hz. 500 = nothing in range, 511 = sensor off. At speed the four outer sensors keep reading. Same checksum as 526.";
+CM_ BO_ 542 "Changes at low speed together with the parking sensors, structure not known. Raw bytes only.";
+CM_ BO_ 574 "Changes at low speed together with the parking sensors, looks noisy, structure not known. Raw bytes only.";
+CM_ SG_ 782 PARK_sdiBlindSpotLeft "On a Model S HW1 this flag was set once while only the right side sensors saw something: left and right may be swapped.";
+
 BO_ 780 DriverSeat: 8 XXX
  SG_ occupancyStatus : 16|3@1+ (1,0) [0|7] "" XXX
  SG_ buckleStatus : 19|2@1+ (1,0) [0|3] "" XXX
@@ -1023,6 +1057,18 @@ VAL_ 782 PARK_sdiActive 1 "SDI_ENABLED" 0 "SDI_DISABLED" ;
 VAL_ 782 PARK_sdiNoise 3 "SDI_NOISE_SNA" 2 "SDI_NOISE_RAIN" 1 "SDI_NOISE_HIGH" 0 "SDI_NOISE_NOMINAL" ;
 VAL_ 782 PARK_sdiBlindSpotRight 3 "SNA" 2 "UNUSED" 1 "WARNING" 0 "NO_WARNING" ;
 VAL_ 782 PARK_sdiBlindSpotLeft 3 "SNA" 2 "UNUSED" 1 "WARNING" 0 "NO_WARNING" ;
+VAL_ 526 PARK_sdiFrontLeftCorner 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 526 PARK_sdiFrontLeft 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 526 PARK_sdiFrontLeftCenter 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 526 PARK_sdiFrontRightCenter 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 526 PARK_sdiFrontRight 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 526 PARK_sdiFrontRightCorner 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearRightCorner 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearRight 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearRightCenter 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearLeftCenter 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearLeft 511 "SNA" 500 "NO_OBJECT" ;
+VAL_ 558 PARK_sdiRearLeftCorner 511 "SNA" 500 "NO_OBJECT" ;
 VAL_ 792 BOOT_STATE 2 "Init" 3 "SNA" 0 "closed" 1 "open" ;
 VAL_ 792 CERRD 1 "CAN error detect" 0 "no Can error detected" ;
 VAL_ 792 DAY 1 "Init" 0 "SNA" ;

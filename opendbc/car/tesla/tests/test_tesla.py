@@ -223,8 +223,101 @@ class TestCarGps(unittest.TestCase):
         self.assertEqual(-1., ret.carGpsBearing)
 
   def test_chassis_messages_only_on_hw1(self):
-    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 2), (CAR.TESLA_MODEL_X_HW1, 2), (CAR.TESLA_MODEL_S_HW2, 0)):
+    # car GPS on both HW1 cars, the parking sensors (blind spots) only on the Model S where they were checked
+    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 4), (CAR.TESLA_MODEL_X_HW1, 2), (CAR.TESLA_MODEL_S_HW2, 0)):
       self.assertEqual(count, len(CarStateExt.get_chassis_messages(CarInterface.get_non_essential_params(candidate))))
+
+
+class TestBlindSpots(unittest.TestCase):
+  # real frames from a Model S HW1: nothing around, and parked with a car on the left only (front left corner 100 cm)
+  FRONT_CLEAR = "f4e9d3a74f9f3e93"
+  REAR_CLEAR = "f4e9d3a74f9f3eb3"
+  FRONT_CAR_LEFT = "64e8d3a74f9f7e42"
+  FRAME_NS = 40_000_000  # the sensors send at about 25Hz
+
+  def setUp(self):
+    from opendbc.can import CANPacker, CANParser
+    self.CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_S_HW1)
+    self.ext = CarStateExt(self.CP, CarParamsSP())
+    self.parser = CANParser("tesla_can", CarStateExt.get_chassis_messages(self.CP), 0)
+    self.packer = CANPacker("tesla_can")
+    self.t = 1_000_000_000
+
+  def _frame(self, msg, cm=None):
+    values = {s: 500 for s in self.parser.vl[msg] if not s.endswith(("Counter", "Checksum"))}
+    values.update(cm or {})
+    return self.packer.make_can_msg(msg, 0, values)
+
+  def _step(self, frames=None, dt_ns=FRAME_NS):
+    self.t += dt_ns
+    frames = frames if frames is not None else [self._frame("PARK_sdiFront"), self._frame("PARK_sdiRear")]
+    self.parser.update([(self.t, [(f[0], bytes(f[1]), f[2]) for f in frames])])
+    ret = CarState()
+    self.ext.update_blind_spots(ret, self.parser)
+    return ret.leftBlindspot, ret.rightBlindspot
+
+  def test_real_frames(self):
+    real = lambda addr, h: (addr, bytes.fromhex(h), 0)  # noqa: E731
+    self.assertEqual((False, False), self._step([real(0x20E, self.FRONT_CLEAR), real(0x22E, self.REAR_CLEAR)]))
+    self.assertEqual(500, self.parser.vl["PARK_sdiFront"]["PARK_sdiFrontLeftCorner"])
+    for _ in range(2):
+      seen = self._step([real(0x20E, self.FRONT_CAR_LEFT), real(0x22E, self.REAR_CLEAR)])
+    self.assertEqual(100, self.parser.vl["PARK_sdiFront"]["PARK_sdiFrontLeftCorner"])
+    self.assertEqual((True, False), seen)
+
+  def test_each_side_sensor(self):
+    for side, msg, sig in (("left", "PARK_sdiFront", "PARK_sdiFrontLeftCorner"), ("left", "PARK_sdiRear", "PARK_sdiRearLeftCorner"),
+                           ("left", "PARK_sdiRear", "PARK_sdiRearLeft"), ("right", "PARK_sdiFront", "PARK_sdiFrontRightCorner"),
+                           ("right", "PARK_sdiRear", "PARK_sdiRearRightCorner"), ("right", "PARK_sdiRear", "PARK_sdiRearRight")):
+      with self.subTest(sig=sig):
+        self.setUp()
+        other = "PARK_sdiRear" if msg == "PARK_sdiFront" else "PARK_sdiFront"
+        frames = [self._frame(msg, {sig: 150}), self._frame(other)]
+        self.assertEqual((False, False), self._step(frames))  # one frame is not enough
+        self.assertEqual((side == "left", side == "right"), self._step(frames))
+
+  def test_front_and_middle_sensors_are_not_blind_spots(self):
+    middle = {"PARK_sdiFrontLeft": 60, "PARK_sdiFrontLeftCenter": 60, "PARK_sdiFrontRightCenter": 60, "PARK_sdiFrontRight": 60}
+    rear_middle = {"PARK_sdiRearRightCenter": 60, "PARK_sdiRearLeftCenter": 60}
+    for _ in range(5):
+      seen = self._step([self._frame("PARK_sdiFront", middle), self._frame("PARK_sdiRear", rear_middle)])
+    self.assertEqual((False, False), seen)
+
+  def test_ignored_readings(self):
+    # nothing (500), sensor off (511), too far, not a real reading
+    for cm in (500, 511, 301, 0, 19):
+      with self.subTest(cm=cm):
+        self.setUp()
+        for _ in range(5):
+          seen = self._step([self._frame("PARK_sdiFront", {"PARK_sdiFrontLeftCorner": cm}), self._frame("PARK_sdiRear")])
+        self.assertEqual((False, False), seen)
+
+  def test_one_bad_echo_does_nothing(self):
+    self._step([self._frame("PARK_sdiFront", {"PARK_sdiFrontLeftCorner": 120}), self._frame("PARK_sdiRear")])
+    for _ in range(5):
+      self.assertEqual((False, False), self._step())
+
+  def test_holds_then_clears(self):
+    close = [self._frame("PARK_sdiFront", {"PARK_sdiFrontRightCorner": 200}), self._frame("PARK_sdiRear")]
+    self._step(close)
+    self.assertEqual((False, True), self._step(close))
+    self.assertEqual((False, True), self._step(dt_ns=1_400_000_000))  # clear frames, still held
+    self.assertEqual((False, False), self._step(dt_ns=200_000_000))
+
+  def test_no_sensor_frames(self):
+    self.assertEqual((False, False), self._step([]))  # never received: the parser's zeros must not count
+    close = [self._frame("PARK_sdiFront", {"PARK_sdiFrontLeftCorner": 150}), self._frame("PARK_sdiRear")]
+    self._step(close)
+    self.assertEqual((True, False), self._step(close))
+    # the sensors stop: the last close reading doesn't stick
+    self.assertEqual((False, False), self._step([], dt_ns=2_000_000_000))
+    self.assertEqual((False, False), self._step([], dt_ns=self.FRAME_NS))
+
+  def test_sensors_always_report_the_same_frame_once(self):
+    # the parser keeps the last frame between car state updates (100Hz vs 25Hz): it must not count twice
+    self._step([self._frame("PARK_sdiFront", {"PARK_sdiFrontLeftCorner": 150}), self._frame("PARK_sdiRear")])
+    for _ in range(3):
+      self.assertEqual((False, False), self._step([], dt_ns=10_000_000))
 
 
 class TestHw1SpeedLimit(unittest.TestCase):
