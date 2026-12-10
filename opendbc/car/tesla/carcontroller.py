@@ -45,7 +45,7 @@ class CarController(CarControllerBase, CoopSteeringCarController):
       self.set_speed_follow = SetSpeedFollowController(CANPacker(dbc_names[Bus.party]))
 
   def update(self, CC, CC_SP, CS, now_nanos):
-    CoopSteeringCarController.update(self, self.CP_SP)
+    CoopSteeringCarController.update_coop_steering(self, self.CP_SP)
     actuators = CC.actuators
     can_sends = []
 

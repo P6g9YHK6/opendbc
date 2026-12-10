@@ -9,6 +9,7 @@ import math
 from enum import StrEnum
 
 from opendbc.car import Bus, create_button_events, structs
+from opendbc.can import CANDefine
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.tesla.values import CAR, DBC, CANBUS
@@ -41,6 +42,8 @@ BSM_MAX_AGE_S = 0.5  # older sensor frames count as nothing
 
 
 class CarStateExt:
+  can_define: CANDefine
+
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
     self.CP = CP
     self.CP_SP = CP_SP
@@ -158,7 +161,7 @@ class CarStateExt:
       events = [*events, *self.update_set_speed_stalk(cp_chassis)]
     ret.buttonEvents = events
 
-  def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
+  def update_ext(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
     button_events: list[structs.CarState.ButtonEvent] = []
     if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
       cp_adas = can_parsers[Bus.adas]
