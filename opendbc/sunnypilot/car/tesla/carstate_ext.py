@@ -195,7 +195,12 @@ class CarStateExt:
 
     cp_ap_party = can_parsers[Bus.ap_party]
 
-    speed_units = self.can_define.dv["DI_state"]["DI_speedUnits"].get(int(cp_party.vl["DI_state"]["DI_speedUnits"]), None)
+    if "DI_state" in self.can_define.dv:
+      speed_units = self.can_define.dv["DI_state"]["DI_speedUnits"].get(int(cp_party.vl["DI_state"]["DI_speedUnits"]), None)
+    else:
+      # HW3 Model S/X: DI_state is only in the chassis DBC, where update_legacy reads it too
+      cp_chassis = can_parsers[Bus.chassis]
+      speed_units = self.can_defines["DI_state"]["DI_speedUnits"].get(int(cp_chassis.vl["DI_state"]["DI_speedUnits"]), None)
     self.speed_units = speed_units
     if self.CP.carFingerprint in HW1_CARS:
       ret_sp.speedLimit = self.hw1_speed_limit(cp_ap_party, speed_units)
