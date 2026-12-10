@@ -714,9 +714,25 @@ class TestTeslaLegacyHW1Longitudinal(unittest.TestCase):
 
   def test_op_long_blocks_das_control_and_allows_accel(self):
     self._init_safety(TeslaSafetyFlags.FLAG_HW1 | TeslaSafetyFlags.LONG_CONTROL)
-    self.assertFalse(self._forwarded())
     self.safety.set_controls_allowed(True)
     self.assertTrue(self.safety.safety_tx_hook(self._das_control(4, 1.)))
+    self.assertFalse(self._forwarded())
+
+  def test_op_long_forwards_stock_das_control_until_first_send(self):
+    # the car must never go without DAS_control: the AP1 ECU latches an AEB fault after a short gap
+    self._init_safety(TeslaSafetyFlags.FLAG_HW1 | TeslaSafetyFlags.LONG_CONTROL)
+    self.assertTrue(self._forwarded())
+
+    # a rejected frame doesn't count (stock AEB event, or accel while not allowed)
+    self.assertFalse(self.safety.safety_tx_hook(self._das_control(4, 1.)))
+    self.assertTrue(self._forwarded())
+
+    self.assertTrue(self.safety.safety_tx_hook(self._das_control(13, 0.)))
+    self.assertFalse(self._forwarded())
+
+    # a fresh init (new drive, mode switch) starts forwarding again
+    self._init_safety(TeslaSafetyFlags.FLAG_HW1 | TeslaSafetyFlags.LONG_CONTROL)
+    self.assertTrue(self._forwarded())
 
   def test_other_legacy_cars_are_unaffected(self):
     self._init_safety(TeslaSafetyFlags.FLAG_HW2)

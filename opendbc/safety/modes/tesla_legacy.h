@@ -239,6 +239,11 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
     tx = false;
   }
 
+  // Once openpilot is sending DAS_control, the stock one can be blocked without a gap (see the fwd hook)
+  if (tx && (msg->addr == safety_setup.tesla_legacy_das_control_msg)) {
+    safety.tesla_legacy_das_control_sent = true;
+  }
+
   return tx;
 }
 
@@ -257,7 +262,11 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
     }
 
     // DAS_control
-    if ((safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) && ((uint32_t)addr == safety_setup.tesla_legacy_das_control_msg) && !safety.tesla_legacy_stock_aeb && !safety_setup.tesla_legacy_hw1_stock_long) {
+    // HW1: keep forwarding the stock DAS_control until openpilot sends its own. Blocking it as soon as the
+    // relay switches leaves the car without DAS_control until openpilot's first frame; a gap of ~250 ms
+    // or more makes the AP1 ECU latch an AEB fault (DAS_w009) until the car restarts.
+    bool das_control_replaced = !safety_setup.tesla_legacy_hw1 || safety.tesla_legacy_das_control_sent;
+    if ((safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) && ((uint32_t)addr == safety_setup.tesla_legacy_das_control_msg) && !safety.tesla_legacy_stock_aeb && !safety_setup.tesla_legacy_hw1_stock_long && das_control_replaced) {
       block_msg = true;
     }
   }
@@ -294,6 +303,7 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety.tesla_legacy_side_button_prev = false;
   safety.tesla_legacy_wheel_disengage_prev = false;
   safety.tesla_legacy_stw_token = false;
+  safety.tesla_legacy_das_control_sent = false;
   for (int i = 0; i < 8; i++) {
     safety.tesla_legacy_stw_last[i] = 0U;
   }
