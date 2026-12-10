@@ -349,6 +349,19 @@ typedef struct {
   bool tesla_autopark;
   bool tesla_autopark_prev;
 
+  // sunnypilot: Tesla Model S/X HW1-HW3 (tesla_legacy)
+  bool tesla_legacy_stock_aeb;
+  bool tesla_legacy_stock_lkas;
+  bool tesla_legacy_stock_lkas_prev;
+  bool tesla_legacy_cruise_engaged;
+  bool tesla_legacy_stalk_rwd_prev;
+  bool tesla_legacy_stalk_pull_pressed;
+  bool tesla_legacy_side_button_seen;
+  bool tesla_legacy_side_button_prev;
+  bool tesla_legacy_wheel_disengage_prev;
+  uint8_t tesla_legacy_stw_last[8];  // the latest real STW_ACTN_RQ, which a set speed press must copy
+  bool tesla_legacy_stw_token;       // a real frame arrived and hasn't been followed by a press yet
+
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
@@ -402,6 +415,18 @@ typedef struct {
   bool subaru_pg_reversed_driver_torque;
 
   bool tesla_longitudinal;
+
+  // sunnypilot: Tesla Model S/X HW1-HW3 (tesla_legacy)
+  bool tesla_legacy_external_panda;
+  bool tesla_legacy_hw1;
+  bool tesla_legacy_hw2;
+  bool tesla_legacy_hw3;
+  bool tesla_legacy_hw1_stock_long;  // HW1 with the stock ACC driving: only cancel may be sent
+  bool tesla_legacy_mads_stalk;
+  bool tesla_legacy_set_speed_follow;
+  uint32_t tesla_legacy_chassis_bus;
+  uint32_t tesla_legacy_das_control_msg;
+  uint32_t tesla_legacy_di_torque1_msg;
 
   bool toyota_secoc;
   bool toyota_alt_brake;
