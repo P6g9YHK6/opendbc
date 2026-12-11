@@ -101,7 +101,8 @@ class CarInterface(CarInterfaceBase):
     if candidate == CAR.TESLA_MODEL_X:
       stock_cp.dashcamOnly = False
 
-    if 0x3DF in fingerprint[1]:
+    # the legacy Model S/X DBCs have no vehicle bus to read it from
+    if 0x3DF in fingerprint[1] and candidate not in LEGACY_CARS:
       ret.flags |= TeslaFlagsSP.HAS_VEHICLE_BUS.value
       ret.safetyParam |= TeslaSafetyFlagsSP.HAS_VEHICLE_BUS
 

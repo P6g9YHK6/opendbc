@@ -163,7 +163,7 @@ class CarStateExt:
 
   def update_ext(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
     button_events: list[structs.CarState.ButtonEvent] = []
-    if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
+    if Bus.adas in can_parsers:
       cp_adas = can_parsers[Bus.adas]
 
       prev_active_touch_points = self.active_touch_points
@@ -247,7 +247,7 @@ class CarStateExt:
   def get_parser(CP: structs.CarParams, CP_SP: structs.CarParamsSP) -> dict[StrEnum, CANParser]:
     messages = {}
 
-    if CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
+    if CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS and Bus.adas in DBC[CP.carFingerprint]:
       messages[Bus.adas] = CANParser(DBC[CP.carFingerprint][Bus.adas], [], CANBUS.vehicle)
 
     return messages
