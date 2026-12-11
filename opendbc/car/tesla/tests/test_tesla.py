@@ -407,11 +407,11 @@ class TestSetSpeedFollow(unittest.TestCase):
     self.assertEqual(1, len(self.ctrl.update(self._icbm(80), self._cs(stw, 50))))
     self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50)))  # same real frame
     stw = self._real(self.REAL[1])
-    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 50)))  # waiting for the set speed to move
-    stw = self._real(self.REAL[2])
     self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 55)))  # moved, but too soon
+    stw = self._real(self.REAL[2])
+    self.assertEqual(1, len(self.ctrl.update(self._icbm(80), self._cs(stw, 55))))  # 200 ms after the last press
     stw = self._real(self.REAL[3])
-    self.assertEqual(1, len(self.ctrl.update(self._icbm(80), self._cs(stw, 55))))
+    self.assertEqual([], self.ctrl.update(self._icbm(80), self._cs(stw, 55)))  # waiting for the set speed to move
 
   def test_gives_up_on_ignored_presses(self):
     sent = 0
