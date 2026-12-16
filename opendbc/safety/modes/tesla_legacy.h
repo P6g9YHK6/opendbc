@@ -120,6 +120,7 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
     if ((safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) && msg->addr == safety_setup.tesla_legacy_das_control_msg) {
       // "AEB_ACTIVE"
       safety.tesla_legacy_stock_aeb = (msg->data[2] & 0x03U) == 1U;
+      safety.tesla_legacy_stock_acc_state = (uint8_t)(msg->data[1] >> 4U);
     }
 
     // DAS_steeringControl
@@ -135,6 +136,27 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
         safety.tesla_legacy_stock_lkas = false;
       }
       safety.tesla_legacy_stock_lkas_prev = tesla_legacy_stock_lkas_now;
+      safety.tesla_legacy_stock_steer_type = (uint8_t)steering_control_type;
+    }
+
+    // HW1 Autopark/Summon: the AP1 ECU steers with ANGLE_CONTROL and drives with the APC states of
+    // DAS_control. HW1 has no DI_autoparkState, so its own commands tell us. Like stock LKAS, only a start
+    // while openpilot isn't engaged counts, and it ends as soon as the ECU stops.
+    if (safety_setup.tesla_legacy_hw1 && ((msg->addr == 0x488U) || (msg->addr == safety_setup.tesla_legacy_das_control_msg))) {
+      uint8_t acc_state = safety.tesla_legacy_stock_acc_state;
+      bool apc_active = (acc_state == 5U) ||   // APC_BACKWARD
+                        (acc_state == 6U) ||   // APC_FORWARD
+                        (acc_state == 9U) ||   // APC_PAUSE
+                        (acc_state == 11U);    // APC_SELFPARK_START
+      bool stock_autopark_now = (safety.tesla_legacy_stock_steer_type == 1U) || apc_active;  // ANGLE_CONTROL
+
+      if (stock_autopark_now && !safety.tesla_legacy_stock_autopark_prev && !safety.controls_allowed) {
+        safety.tesla_legacy_stock_autopark = true;
+      }
+      if (!stock_autopark_now) {
+        safety.tesla_legacy_stock_autopark = false;
+      }
+      safety.tesla_legacy_stock_autopark_prev = stock_autopark_now;
     }
   }
 }
@@ -181,8 +203,8 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
       violation = true;
     }
 
-    if (safety.tesla_legacy_stock_lkas) {
-      // Don't allow any steering commands when stock LKAS is active
+    if (safety.tesla_legacy_stock_lkas || safety.tesla_legacy_stock_autopark) {
+      // Don't allow any steering commands when stock LKAS or Autopark is active
       violation = true;
     }
   }
@@ -195,8 +217,8 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
       violation = true;
     }
 
-    // Don't send long/cancel messages when the stock AEB system is active
-    if (safety.tesla_legacy_stock_aeb) {
+    // Don't send long/cancel messages when the stock AEB system or Autopark is active
+    if (safety.tesla_legacy_stock_aeb || safety.tesla_legacy_stock_autopark) {
       violation = true;
     }
 
@@ -257,7 +279,7 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
     }
 
     // DAS_steeringControl
-    if (!safety_setup.tesla_legacy_external_panda && (addr == 0x488U) && !safety.tesla_legacy_stock_lkas) {
+    if (!safety_setup.tesla_legacy_external_panda && (addr == 0x488U) && !safety.tesla_legacy_stock_lkas && !safety.tesla_legacy_stock_autopark) {
       block_msg = true;
     }
 
@@ -266,7 +288,7 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
     // relay switches leaves the car without DAS_control until openpilot's first frame; a gap of ~250 ms
     // or more makes the AP1 ECU latch an AEB fault (DAS_w009) until the car restarts.
     bool das_control_replaced = !safety_setup.tesla_legacy_hw1 || safety.tesla_legacy_das_control_sent;
-    if ((safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) && ((uint32_t)addr == safety_setup.tesla_legacy_das_control_msg) && !safety.tesla_legacy_stock_aeb && !safety_setup.tesla_legacy_hw1_stock_long && das_control_replaced) {
+    if ((safety_setup.tesla_legacy_external_panda || safety_setup.tesla_legacy_hw1) && ((uint32_t)addr == safety_setup.tesla_legacy_das_control_msg) && !safety.tesla_legacy_stock_aeb && !safety.tesla_legacy_stock_autopark && !safety_setup.tesla_legacy_hw1_stock_long && das_control_replaced) {
       block_msg = true;
     }
   }
@@ -296,6 +318,10 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety.tesla_legacy_stock_aeb = false;
   safety.tesla_legacy_stock_lkas = false;
   safety.tesla_legacy_stock_lkas_prev = false;
+  safety.tesla_legacy_stock_autopark = false;
+  safety.tesla_legacy_stock_autopark_prev = false;
+  safety.tesla_legacy_stock_steer_type = 0U;
+  safety.tesla_legacy_stock_acc_state = 0U;
   safety.tesla_legacy_cruise_engaged = false;
   safety.tesla_legacy_stalk_rwd_prev = false;
   safety.tesla_legacy_stalk_pull_pressed = false;
