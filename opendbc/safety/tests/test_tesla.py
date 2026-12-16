@@ -743,6 +743,113 @@ class TestTeslaLegacyHW1Longitudinal(unittest.TestCase):
     self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x2bf))
 
 
+class TestTeslaLegacyHW1Autopark(unittest.TestCase):
+  # HW1 has no DI_autoparkState: the AP1 ECU's own commands show it is parking the car
+  NONE, ANGLE_CONTROL, LANE_KEEP = 0, 1, 2
+  ACC_ON, APC_BACKWARD, APC_FORWARD, APC_ABORT, CANCEL_SILENT = 4, 5, 6, 8, 13
+
+  def _init_safety(self, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    flags = hw | (TeslaSafetyFlags.LONG_CONTROL if long else 0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(flags)))
+    self.safety.init_tests()
+
+  def setUp(self):
+    self._init_safety()
+    # openpilot has taken over DAS_control, as it does right after starting with Alpha long
+    self.assertTrue(self.safety.safety_tx_hook(self._op_das_control(self.CANCEL_SILENT)))
+
+  def _stock_steer(self, control_type):
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, control_type << 6, 0])))
+
+  def _stock_das_control(self, acc_state):
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_Control, 8, bytes([0, acc_state << 4]) + bytes(6)))
+
+  def _op_steer(self):
+    return self.safety.safety_tx_hook(common.make_msg(0, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 0, 0])))
+
+  def _op_das_control(self, acc_state):
+    packer = CANPacker("tesla_can")
+    can = TeslaCANRaven({CANBUS.party: packer, CANBUS.powertrain: packer})
+    addr, dat, _ = can.create_longitudinal_command(acc_state, 0., 0, 10., False, False)
+    return common.make_msg(0, addr, 8, dat)
+
+  def _stock_forwarded(self, addr):
+    return self.safety.safety_fwd_hook(2, addr) != -1
+
+  def _assert_autopark(self, active):
+    self.assertEqual(active, self._stock_forwarded(MSG_DAS_steeringControl))
+    self.assertEqual(active, self._stock_forwarded(MSG_DAS_Control))
+    self.assertEqual(not active, self._op_steer())
+    self.assertEqual(not active, self.safety.safety_tx_hook(self._op_das_control(self.CANCEL_SILENT)))
+
+  def test_autopark_passes_through(self):
+    self._stock_steer(self.NONE)
+    self._stock_das_control(self.CANCEL_SILENT)
+    self._assert_autopark(False)
+
+    # the ECU starts steering: its steering and speed commands reach the car, openpilot's don't
+    self._stock_steer(self.ANGLE_CONTROL)
+    self._assert_autopark(True)
+    self._stock_das_control(self.APC_BACKWARD)
+    self._assert_autopark(True)
+
+    # done: openpilot's frames take over again straight away, so DAS_control never has a gap
+    self._stock_steer(self.NONE)
+    self._stock_das_control(self.CANCEL_SILENT)
+    self._assert_autopark(False)
+
+  def test_apc_state_alone_starts_it(self):
+    self._stock_steer(self.NONE)
+    self._stock_das_control(self.APC_FORWARD)
+    self._assert_autopark(True)
+    self._stock_das_control(self.APC_ABORT)
+    self._assert_autopark(False)
+
+  def test_real_failed_attempt(self):
+    # drive 000013af 15:49:17: ANGLE_CONTROL with CANCEL_SILENT, then APC_ABORT once it gave up
+    self._stock_das_control(self.CANCEL_SILENT)
+    self._stock_steer(self.ANGLE_CONTROL)
+    self._assert_autopark(True)
+    self._stock_steer(self.NONE)
+    self._stock_das_control(self.APC_ABORT)
+    self._assert_autopark(False)
+
+  def test_not_started_while_engaged(self):
+    self.safety.set_controls_allowed(True)
+    self._stock_steer(self.ANGLE_CONTROL)
+    self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
+    # only a fresh start counts, not one that was already going when openpilot disengaged
+    self.safety.set_controls_allowed(False)
+    self._stock_steer(self.ANGLE_CONTROL)
+    self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
+    self._stock_steer(self.NONE)
+    self._stock_steer(self.ANGLE_CONTROL)
+    self.assertTrue(self._stock_forwarded(MSG_DAS_steeringControl))
+
+  def test_normal_driving_unchanged(self):
+    # while driving the ECU sends NONE and ACC_ON: openpilot keeps both messages
+    for _ in range(10):
+      self._stock_steer(self.NONE)
+      self._stock_das_control(self.ACC_ON)
+    self._assert_autopark(False)
+
+  def test_stock_longitudinal(self):
+    # with the stock ACC, DAS_control is forwarded anyway; steering still switches over
+    self._init_safety(long=False)
+    self._stock_steer(self.ANGLE_CONTROL)
+    self.assertTrue(self._stock_forwarded(MSG_DAS_steeringControl))
+    self.assertTrue(self._stock_forwarded(MSG_DAS_Control))
+    self.assertFalse(self._op_steer())
+
+  def test_other_legacy_cars_are_unaffected(self):
+    for hw in (TeslaSafetyFlags.FLAG_HW2, TeslaSafetyFlags.FLAG_HW3):
+      self._init_safety(hw=hw)
+      self._stock_steer(self.ANGLE_CONTROL)
+      self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
+
+
 class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
   REAL = [bytes.fromhex(h) for h in ("40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2")]
   UP_5, DN_5, UP_1, DN_1 = 4, 8, 16, 32

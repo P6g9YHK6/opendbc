@@ -362,6 +362,10 @@ typedef struct {
   uint8_t tesla_legacy_stw_last[8];  // the latest real STW_ACTN_RQ, which a set speed press must copy
   bool tesla_legacy_stw_token;       // a real frame arrived and hasn't been followed by a press yet
   bool tesla_legacy_das_control_sent;  // openpilot has sent a valid DAS_control since init (HW1 long)
+  bool tesla_legacy_stock_autopark;       // HW1: the AP1 ECU is parking the car (Autopark/Summon), its commands pass through
+  bool tesla_legacy_stock_autopark_prev;
+  uint8_t tesla_legacy_stock_steer_type;   // DAS_steeringControlType of the latest stock DAS_steeringControl
+  uint8_t tesla_legacy_stock_acc_state;    // DAS_accState of the latest stock DAS_control
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;
