@@ -52,6 +52,12 @@ class CarState(CarStateBase, CarStateExt):
     self.autopark_prev = autopark_now
     self.cruise_enabled_prev = cruise_enabled
 
+  def update_hw1_autopark(self, steer_type: int, acc_state: int, cruise_enabled: bool):
+    # HW1 has no DI_autoparkState: the AP1 ECU parking the car shows as angle steering or an Autopark speed state.
+    # Same latch as tesla_legacy.h. The car reports cruise on meanwhile, which is not the driver engaging.
+    autopark_now = steer_type == 1 or acc_state in (5, 6, 9, 11)  # ANGLE_CONTROL; APC_BACKWARD, APC_FORWARD, APC_PAUSE, APC_SELFPARK_START
+    self.update_autopark_state("ACTIVE" if autopark_now else "", cruise_enabled)
+
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     if self.CP.carFingerprint in LEGACY_CARS:
       return self.update_legacy(can_parsers)
@@ -193,8 +199,12 @@ class CarState(CarStateBase, CarStateExt):
 
     cruise_enabled = cruise_state in ("ENABLED", "STANDSTILL", "OVERRIDE", "PRE_FAULT", "PRE_CANCEL")
 
+    if self.CP.carFingerprint in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
+      self.update_hw1_autopark(int(cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"]),
+                               int(cp_ap_pt.vl["DAS_control"]["DAS_accState"]), cruise_enabled)
+
     # Match panda safety cruise engaged logic
-    ret.cruiseState.enabled = cruise_enabled
+    ret.cruiseState.enabled = cruise_enabled and not self.autopark
     if speed_units == "KPH":
       ret.cruiseState.speed = max(cp_chassis.vl["DI_state"]["DI_digitalSpeed"] * CV.KPH_TO_MS, 1e-3)
     elif speed_units == "MPH":

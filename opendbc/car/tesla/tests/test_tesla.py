@@ -320,6 +320,42 @@ class TestBlindSpots(unittest.TestCase):
       self.assertEqual((False, False), self._step([], dt_ns=10_000_000))
 
 
+class TestHW1Autopark(unittest.TestCase):
+  def _cs(self, candidate=CAR.TESLA_MODEL_S_HW1):
+    CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], True, False, False)
+    CP_SP = CarInterface.get_params_sp(CP, candidate, gen_empty_fingerprint(), [], True, False, False)
+    return CarInterface.CarState(CP, CP_SP)
+
+  def _run(self, cs, frames):
+    # frames: (steer type, acc state, car cruise on); returns what openpilot sees as cruise on
+    out = []
+    for steer_type, acc_state, cruise in frames:
+      cs.update_hw1_autopark(steer_type, acc_state, cruise)
+      out.append(cruise and not cs.autopark)
+    return out
+
+  def test_real_autopark(self):
+    # drive 000013b1 seg 43: angle steering, then APC_BACKWARD, then the car reports cruise on, forward, pause, abort
+    frames = [(0, 4, False), (1, 4, False), (1, 5, False), (1, 5, True), (1, 6, True), (1, 5, True), (1, 9, True),
+              (1, 9, False), (1, 8, False), (0, 8, False), (0, 4, False), (0, 4, True)]
+    self.assertEqual([False] * 11 + [True], self._run(self._cs(), frames))
+
+  def test_not_started_while_cruising(self):
+    cs = self._cs()
+    self.assertEqual([True, True, True], self._run(cs, [(0, 4, True), (1, 5, True), (1, 6, True)]))
+    self.assertFalse(cs.autopark)
+
+  def test_normal_driving_unchanged(self):
+    cs = self._cs()
+    for acc_state in (0, 3, 4, 7, 8, 10, 13, 15):
+      self.assertEqual([False, True], self._run(cs, [(0, acc_state, False), (0, acc_state, True)]))
+      self.assertEqual([False], self._run(cs, [(3, acc_state, False)]))
+
+  def test_both_hw1_cars(self):
+    for candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
+      self.assertEqual([False, False], self._run(self._cs(candidate), [(1, 5, False), (1, 5, True)]))
+
+
 class TestHw1SpeedLimit(unittest.TestCase):
   NOW = 100_000_000_000
 
