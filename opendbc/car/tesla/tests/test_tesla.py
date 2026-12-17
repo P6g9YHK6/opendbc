@@ -3,12 +3,14 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
+from opendbc.can import CANPacker
 from opendbc.car.structs import CarParams, CarParamsSP, CarState, CarStateSP as CarStateSP_
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
 from opendbc.car.tesla.values import CAR, LEGACY_CARS, TeslaSafetyFlags
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
+from opendbc.sunnypilot.car.tesla.ap_status_relay import ApStatusRelay, ap_status_checksum
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
 Ecu = CarParams.Ecu
@@ -354,6 +356,61 @@ class TestHW1Autopark(unittest.TestCase):
   def test_both_hw1_cars(self):
     for candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       self.assertEqual([False, False], self._run(self._cs(candidate), [(1, 5, False), (1, 5, True)]))
+
+
+class TestHW1ApStatus(unittest.TestCase):
+  REAL = {"DAS_laneDepartureWarning": 4, "DAS_sideCollisionWarning": 2, "DAS_statusCounter": 9, "DAS_fusedSpeedLimit": 80,
+          "DAS_blindSpotRearRight": 1, "DAS_forwardCollisionWarning": 1, "DAS_sideCollisionInhibit": 0, "DAS_csaState": 2,
+          "autopilotStatus": 3, "DAS_autopilotHandsOnState": 2, "DAS_autoparkReady": 1, "DAS_statusChecksum": 0}
+
+  def setUp(self):
+    self.packer = CANPacker("tesla_can")
+    self.relay = ApStatusRelay(self.packer)
+
+  def _cs(self, ts, lane=4, side=2, autopark=False, stock_lkas=False):
+    return SimpleNamespace(ap_status={**self.REAL, "DAS_laneDepartureWarning": lane, "DAS_sideCollisionWarning": side},
+                           ap_status_ts=ts, autopark=autopark, out=SimpleNamespace(stockLkas=stock_lkas))
+
+  def _bytes(self, lane, side):
+    values = {**self.REAL, "DAS_laneDepartureWarning": lane, "DAS_sideCollisionWarning": side}
+    dat = bytearray(self.packer.make_can_msg("AutopilotStatus", 0, values)[1])
+    dat[7] = ap_status_checksum(dat)
+    return bytes(dat)
+
+  def test_alarm_cleared_while_steering(self):
+    (addr, dat, bus), = self.relay.update(self._cs(1), True)
+    self.assertEqual((0x399, 0), (addr, bus))
+    self.assertEqual(self._bytes(0, 0), dat)
+
+  def test_only_severe_lane_warnings_cleared(self):
+    for ts, lane in enumerate((1, 2, 5), start=1):
+      (_, dat, _), = self.relay.update(self._cs(ts, lane=lane, side=3), True)
+      self.assertEqual(self._bytes(lane, 0), dat)
+    (_, dat, _), = self.relay.update(self._cs(9, lane=3, side=0), True)
+    self.assertEqual(self._bytes(0, 0), dat)
+
+  def test_unchanged_when_not_steering(self):
+    (_, dat, _), = self.relay.update(self._cs(1), False)
+    self.assertEqual(self._bytes(4, 2), dat)
+
+  def test_unchanged_while_the_ecu_steers(self):
+    for ts, kwargs in enumerate(({"autopark": True}, {"stock_lkas": True}), start=1):
+      (_, dat, _), = self.relay.update(self._cs(ts, **kwargs), True)
+      self.assertEqual(self._bytes(4, 2), dat)
+
+  def test_once_per_real_frame(self):
+    self.assertEqual([], self.relay.update(self._cs(0), True))
+    self.assertEqual(1, len(self.relay.update(self._cs(5), True)))
+    for _ in range(3):
+      self.assertEqual([], self.relay.update(self._cs(5), True))
+    self.assertEqual(1, len(self.relay.update(self._cs(6), True)))
+
+  def test_only_on_hw1(self):
+    for candidate, expected in ((CAR.TESLA_MODEL_S_HW1, True), (CAR.TESLA_MODEL_X_HW1, True), (CAR.TESLA_MODEL_S_HW2, False),
+                                (CAR.TESLA_MODEL_S_HW3, False)):
+      CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], True, False, False)
+      CP_SP = CarInterface.get_params_sp(CP, candidate, gen_empty_fingerprint(), [], True, False, False)
+      self.assertEqual(expected, CarInterface(CP, CP_SP).CC.ap_status_relay is not None, candidate)
 
 
 class TestHw1SpeedLimit(unittest.TestCase):

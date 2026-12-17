@@ -58,6 +58,8 @@ class CarStateExt:
     # set speed follow: the latest real stalk frame, which a press copies, and the car's speed units
     self.stw_actn_rq: dict[str, float] = {}
     self.stw_actn_rq_ts = 0
+    self.ap_status: dict[str, float] = {}
+    self.ap_status_ts = 0
     self.speed_units: str | None = None
     self.stalk_up_prev = False
     self.stalk_down_prev = False
@@ -203,6 +205,9 @@ class CarStateExt:
       speed_units = self.can_defines["DI_state"]["DI_speedUnits"].get(int(cp_chassis.vl["DI_state"]["DI_speedUnits"]), None)
     self.speed_units = speed_units
     if self.CP.carFingerprint in HW1_CARS:
+      # the latest real AutopilotStatus, passed on to the car (ap_status_relay.py)
+      self.ap_status = copy.copy(cp_ap_party.vl["AutopilotStatus"])
+      self.ap_status_ts = cp_ap_party.ts_nanos["AutopilotStatus"]["DAS_statusCounter"]
       ret_sp.speedLimit = self.hw1_speed_limit(cp_ap_party, speed_units)
       return
     try:
