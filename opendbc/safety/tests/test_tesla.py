@@ -850,6 +850,163 @@ class TestTeslaLegacyHW1Autopark(unittest.TestCase):
       self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
 
 
+class TestTeslaLegacyHW1ApStatus(unittest.TestCase):
+  # openpilot passes AutopilotStatus on to the car with the side collision alarm cleared while it steers
+  MSG = 0x399
+  LEFT, RIGHT, LEFT_SEVERE, RIGHT_SEVERE = 1, 2, 3, 4
+
+  def _init_safety(self, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    flags = hw | (TeslaSafetyFlags.LONG_CONTROL if long else 0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(flags)))
+    self.safety.init_tests()
+
+  def setUp(self):
+    self._init_safety()
+    self.safety.set_controls_allowed(True)
+    self.packer = CANPacker("tesla_can")
+    self.counter = 0
+
+  def _frame(self, lane, side, counter):
+    values = {"DAS_laneDepartureWarning": lane, "DAS_sideCollisionWarning": side, "DAS_statusCounter": counter,
+              "DAS_fusedSpeedLimit": 80, "DAS_blindSpotRearRight": 1, "DAS_forwardCollisionWarning": 1,
+              "DAS_sideCollisionInhibit": 1, "DAS_csaState": 2, "autopilotStatus": 3, "DAS_autopilotHandsOnState": 2}
+    dat = bytearray(self.packer.make_can_msg("AutopilotStatus", 2, values)[1])
+    dat[7] = (sum(dat[:7]) + 0x99 + 0x03) & 0xFF
+    return bytes(dat)
+
+  def _real(self, lane=0, side=0):
+    self.counter = (self.counter + 1) % 16
+    dat = self._frame(lane, side, self.counter)
+    forwarded = self.safety.safety_fwd_hook(2, self.MSG) != -1
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(2, self.MSG, 8, dat)))
+    return dat, forwarded
+
+  def _copy(self, dat, lane=None, side=None, bus=0):
+    dat = bytearray(dat)
+    if lane is not None:
+      dat[4] = (dat[4] & 0x1F) | (lane << 5)
+    if side is not None:
+      dat[4] = (dat[4] & 0xFC) | side
+    dat[7] = (sum(dat[:7]) + 0x9C) & 0xFF
+    return self.safety.safety_tx_hook(common.make_msg(bus, self.MSG, 8, bytes(dat)))
+
+  def test_alarm_cleared_while_steering(self):
+    dat, forwarded = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertTrue(forwarded)
+    self.assertTrue(self._copy(dat, 0, 0))
+    # openpilot's copy now replaces the real frame
+    for _ in range(10):
+      dat, forwarded = self._real(self.LEFT_SEVERE, 3)
+      self.assertFalse(forwarded)
+      self.assertTrue(self._copy(dat, 0, 0))
+
+  def test_lateral_only(self):
+    self.safety.set_controls_allowed(False)
+    self.safety.set_controls_allowed_lateral(True)
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertTrue(self._copy(dat, 0, 0))
+
+  def test_not_cleared_when_not_steering(self):
+    self.safety.set_controls_allowed(False)
+    self.safety.set_controls_allowed_lateral(False)
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertFalse(self._copy(dat, 0, 0))
+    self.assertFalse(self._copy(dat, side=0))
+    self.assertFalse(self._copy(dat, lane=0))
+    self.assertTrue(self._copy(dat))
+
+  def test_exact_copies(self):
+    for lane in range(6):
+      for side in range(4):
+        dat, _ = self._real(lane, side)
+        self.assertTrue(self._copy(dat))
+
+  def test_only_severe_lane_warnings(self):
+    for lane in (self.LEFT, self.RIGHT, 5):
+      dat, _ = self._real(lane, 0)
+      self.assertFalse(self._copy(dat, lane=0))
+    dat, _ = self._real(self.RIGHT_SEVERE, 0)
+    for fake in (self.LEFT, self.RIGHT, self.LEFT_SEVERE, 5):
+      self.assertFalse(self._copy(dat, lane=fake))
+    self.assertTrue(self._copy(dat, lane=0))
+
+  def test_side_warning_only_cleared(self):
+    dat, _ = self._real(0, 3)
+    for fake in (self.LEFT, self.RIGHT):
+      self.assertFalse(self._copy(dat, side=fake))
+    dat, _ = self._real(0, 0)
+    self.assertFalse(self._copy(dat, side=self.RIGHT))
+
+  def test_everything_else_must_match(self):
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    for byte in range(7):
+      for bit in range(8):
+        if byte == 4 and (bit < 2 or bit >= 5):
+          continue  # the two warnings
+        changed = bytearray(dat)
+        changed[byte] ^= 1 << bit
+        self.assertFalse(self._copy(changed, 0, 0), (byte, bit))
+    bad_checksum = bytearray(dat)
+    bad_checksum[7] ^= 1
+    self.assertFalse(self.safety.safety_tx_hook(common.make_msg(0, self.MSG, 8, bytes(bad_checksum))))
+    self.assertTrue(self._copy(dat, 0, 0))
+
+  def test_latest_two_real_frames(self):
+    self.assertFalse(self._copy(self._frame(0, 0, 1)))  # nothing real seen yet
+    old, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    prev, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    latest, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertTrue(self._copy(latest, 0, 0))
+    self.assertTrue(self._copy(prev, 0, 0))
+    self.assertFalse(self._copy(old, 0, 0))
+
+  def test_real_frame_forwarded_again_when_copies_stop(self):
+    dat, _ = self._real()
+    self.assertTrue(self._copy(dat))
+    self.assertFalse(self._real()[1])
+    for _ in range(5):
+      self.assertTrue(self._real()[1])
+    # a rejected copy doesn't block anything
+    dat, _ = self._real()
+    self.assertFalse(self._copy(dat, lane=self.LEFT))
+    self.assertTrue(self._real()[1])
+
+  def test_kept_while_the_ecu_steers(self):
+    # Autopark: the ECU steers itself, its warnings stay
+    self.safety.set_controls_allowed(False)
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 1 << 6, 0])))
+    self.safety.set_controls_allowed(True)
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertFalse(self._copy(dat, 0, 0))
+    self.assertTrue(self._copy(dat))
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 0, 0])))
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertTrue(self._copy(dat, 0, 0))
+
+  def test_only_to_the_car(self):
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    for bus in (1, 2):
+      self.assertFalse(self._copy(dat, bus=bus))
+
+  def test_stock_longitudinal(self):
+    self._init_safety(long=False)
+    self.safety.set_controls_allowed(True)
+    dat, _ = self._real(self.RIGHT_SEVERE, self.RIGHT)
+    self.assertTrue(self._copy(dat, 0, 0))
+    self.assertFalse(self._real()[1])
+
+  def test_other_legacy_cars_are_unaffected(self):
+    for hw in (TeslaSafetyFlags.FLAG_HW2, TeslaSafetyFlags.FLAG_HW3):
+      self._init_safety(hw=hw)
+      self.safety.set_controls_allowed(True)
+      dat = self._frame(self.RIGHT_SEVERE, self.RIGHT, 1)
+      self.safety.safety_rx_hook(common.make_msg(2, self.MSG, 8, dat))
+      self.assertFalse(self._copy(dat))
+      self.assertNotEqual(-1, self.safety.safety_fwd_hook(2, self.MSG))
+
+
 class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
   REAL = [bytes.fromhex(h) for h in ("40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2")]
   UP_5, DN_5, UP_1, DN_1 = 4, 8, 16, 32
