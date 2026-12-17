@@ -9,7 +9,6 @@ from opendbc.car.tesla.values import CarControllerParams, CANBUS, LEGACY_CARS, C
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
 from opendbc.sunnypilot.car.tesla.set_speed_follow import SetSpeedFollowController
-from opendbc.sunnypilot.car.tesla.epas_status import EpasStatusRelay
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
@@ -44,10 +43,6 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     self.set_speed_follow = None
     if CP_SP.flags & TeslaFlagsSP.SET_SPEED_FOLLOW:
       self.set_speed_follow = SetSpeedFollowController(CANPacker(dbc_names[Bus.party]))
-
-    self.epas_status_relay = None
-    if CP.carFingerprint in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
-      self.epas_status_relay = EpasStatusRelay(CANPacker(dbc_names[Bus.party]))
 
   def update(self, CC, CC_SP, CS, now_nanos):
     CoopSteeringCarController.update_coop_steering(self, self.CP_SP)
@@ -96,10 +91,6 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     # The car's cruise set speed follows the speed limit (HW1)
     if self.set_speed_follow is not None:
       can_sends.extend(self.set_speed_follow.update(CC_SP.intelligentCruiseButtonManagement, CS))
-
-    # The AP1 ECU must not see openpilot's steering as its own lane keeping (HW1)
-    if self.epas_status_relay is not None:
-      can_sends.extend(self.epas_status_relay.update(CS))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

@@ -366,9 +366,6 @@ typedef struct {
   bool tesla_legacy_stock_autopark_prev;
   uint8_t tesla_legacy_stock_steer_type;   // DAS_steeringControlType of the latest stock DAS_steeringControl
   uint8_t tesla_legacy_stock_acc_state;    // DAS_accState of the latest stock DAS_control
-  uint8_t tesla_legacy_epas_last[2][8];    // HW1: the two latest real EPAS_sysStatus, which openpilot's copy for the AP1 ECU must match
-  uint8_t tesla_legacy_epas_seen;          // how many of them are valid
-  uint8_t tesla_legacy_epas_copy_frames;   // real frames left before the real one is forwarded again
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;

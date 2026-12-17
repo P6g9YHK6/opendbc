@@ -58,8 +58,6 @@ class CarStateExt:
     # set speed follow: the latest real stalk frame, which a press copies, and the car's speed units
     self.stw_actn_rq: dict[str, float] = {}
     self.stw_actn_rq_ts = 0
-    self.epas_sys_status: dict[str, float] = {}
-    self.epas_sys_status_ts = 0
     self.speed_units: str | None = None
     self.stalk_up_prev = False
     self.stalk_down_prev = False
@@ -189,9 +187,6 @@ class CarStateExt:
 
     if self.CP.carFingerprint in HW1_CARS:
       self.update_car_gps(ret_sp, can_parsers[Bus.chassis])
-      # the latest real EPAS_sysStatus, passed on to the AP1 ECU (epas_status.py)
-      self.epas_sys_status = copy.copy(can_parsers[Bus.chassis].vl["EPAS_sysStatus"])
-      self.epas_sys_status_ts = can_parsers[Bus.chassis].ts_nanos["EPAS_sysStatus"]["EPAS_sysStatusCounter"]
       ret_sp.accFollowDistance = FOLLOW_DISTANCE.get(int(can_parsers[Bus.chassis].vl["STW_ACTN_RQ"]["DTR_Dist_Rq"]), 0)
     if self.CP.carFingerprint in BSM_CARS:
       self.update_blind_spots(ret, can_parsers[Bus.chassis])
