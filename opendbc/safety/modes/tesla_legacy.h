@@ -30,7 +30,49 @@ static bool tesla_legacy_stw_press_valid(const CANPacket_t *msg) {
          lever_ok && driver_idle && same && counter_ok && crc_ok;
 }
 
+// HW1: openpilot passes the rack's EPAS_sysStatus to the AP1 ECU itself, reporting EAC_ACTIVE as EAC_AVAILABLE.
+// Seeing EAC_ACTIVE, the ECU thinks its own lane keeping steers and turns side collision warnings into
+// "Take Over Immediately" while openpilot steers. The copy may only differ from a real frame in that.
+static bool tesla_legacy_epas_copy_valid(const CANPacket_t *msg) {
+  bool valid = false;
+  uint8_t sum = 0x73U;  // 0x370
+  for (int i = 0; i < 7; i++) {
+    sum = (uint8_t)(sum + msg->data[i]);
+  }
+  bool checksum_ok = msg->data[7] == sum;
+  int eac_status = msg->data[6] >> 5;
+  bool stock_steering = safety.tesla_legacy_stock_autopark || safety.tesla_legacy_stock_lkas;
+
+  for (int f = 0; f < (int)safety.tesla_legacy_epas_seen; f++) {
+    const uint8_t *real = safety.tesla_legacy_epas_last[f];
+    bool same = true;
+    for (int i = 0; i < 6; i++) {
+      same = same && (msg->data[i] == real[i]);
+    }
+    same = same && ((msg->data[6] & 0x1FU) == (real[6] & 0x1FU));
+    int real_eac_status = real[6] >> 5;
+    bool eac_ok = (eac_status == real_eac_status) ||
+                  ((real_eac_status == 2) && (eac_status == 1) && !stock_steering);  // EAC_ACTIVE -> EAC_AVAILABLE
+    valid = valid || (same && eac_ok);
+  }
+  return valid && checksum_ok;
+}
+
 static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
+
+  // EPAS_sysStatus: keep the two latest real frames (HW1, see tesla_legacy_epas_copy_valid)
+  if (safety_setup.tesla_legacy_hw1 && (msg->bus == 0U) && (msg->addr == 0x370U)) {
+    for (int i = 0; i < 8; i++) {
+      safety.tesla_legacy_epas_last[1][i] = safety.tesla_legacy_epas_last[0][i];
+      safety.tesla_legacy_epas_last[0][i] = msg->data[i];
+    }
+    if (safety.tesla_legacy_epas_seen < 2U) {
+      safety.tesla_legacy_epas_seen++;
+    }
+    if (safety.tesla_legacy_epas_copy_frames > 0U) {
+      safety.tesla_legacy_epas_copy_frames--;
+    }
+  }
 
   // Steering angle: (0.1 * val) - 819.2 in deg.
   if (!safety_setup.tesla_legacy_external_panda && (msg->bus == 0U) && (msg->addr == 0x370U)) {
@@ -257,8 +299,20 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // EPAS_sysStatus to the AP1 ECU (HW1)
+  if (msg->addr == 0x370U) {
+    if (!safety_setup.tesla_legacy_hw1 || (msg->bus != 2U) || !tesla_legacy_epas_copy_valid(msg)) {
+      violation = true;
+    }
+  }
+
   if (violation) {
     tx = false;
+  }
+
+  // While openpilot's copies keep coming, the real EPAS_sysStatus isn't forwarded (see the fwd hook)
+  if (tx && (msg->addr == 0x370U)) {
+    safety.tesla_legacy_epas_copy_frames = 2U;
   }
 
   // Once openpilot is sending DAS_control, the stock one can be blocked without a gap (see the fwd hook)
@@ -271,6 +325,12 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
 
 static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
+
+  // EPAS_sysStatus: openpilot sends its copy instead. The fwd hook runs before the rx hook, so missing
+  // two real frames in a row (80 ms) is enough for the real one to be forwarded again.
+  if ((bus_num == 0) && safety_setup.tesla_legacy_hw1 && (addr == 0x370) && (safety.tesla_legacy_epas_copy_frames > 0U)) {
+    block_msg = true;
+  }
 
   if (bus_num == 2) {
     // APS_eacMonitor
@@ -330,6 +390,8 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety.tesla_legacy_wheel_disengage_prev = false;
   safety.tesla_legacy_stw_token = false;
   safety.tesla_legacy_das_control_sent = false;
+  safety.tesla_legacy_epas_seen = 0U;
+  safety.tesla_legacy_epas_copy_frames = 0U;
   for (int i = 0; i < 8; i++) {
     safety.tesla_legacy_stw_last[i] = 0U;
   }
@@ -353,12 +415,14 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
     {0x2b9, 0, 8, .check_relay = true, .disable_static_blocking = true},  // DAS_control
     {0x45, 0, 8, .check_relay = false},                                   // STW_ACTN_RQ (set speed follow)
+    {0x370, 2, 8, .check_relay = false},                                  // EPAS_sysStatus to the AP1 ECU
   };
 
   static const CanMsg TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS[] = {
     {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
     {0x2b9, 0, 8, .check_relay = false, .disable_static_blocking = true},  // DAS_control (for cancel)
     {0x45, 0, 8, .check_relay = false},                                    // STW_ACTN_RQ (set speed follow)
+    {0x370, 2, 8, .check_relay = false},                                   // EPAS_sysStatus to the AP1 ECU
   };
 
   // Define RX check arrays (keeping them as is)

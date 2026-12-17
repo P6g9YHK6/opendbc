@@ -3,12 +3,14 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
+from opendbc.can import CANPacker
 from opendbc.car.structs import CarParams, CarParamsSP, CarState, CarStateSP as CarStateSP_
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
 from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
 from opendbc.car.tesla.values import CAR, LEGACY_CARS, TeslaSafetyFlags
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
+from opendbc.sunnypilot.car.tesla.epas_status import EpasStatusRelay, epas_checksum
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
 Ecu = CarParams.Ecu
@@ -354,6 +356,56 @@ class TestHW1Autopark(unittest.TestCase):
   def test_both_hw1_cars(self):
     for candidate in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       self.assertEqual([False, False], self._run(self._cs(candidate), [(1, 5, False), (1, 5, True)]))
+
+
+class TestHW1EpasStatus(unittest.TestCase):
+  REAL = {"EPAS_eacStatus": 2, "EPAS_sysStatusCounter": 7, "EPAS_internalSAS": -3.4, "EPAS_torsionBarTorque": 0.25,
+          "EPAS_handsOnLevel": 1, "EPAS_currentTuneMode": 2, "EPAS_eacErrorCode": 0, "EPAS_steeringRackForce": 100.,
+          "EPAS_steeringFault": 0, "EPAS_steeringReduced": 0, "EPAS_sysStatusChecksum": 0}
+
+  def setUp(self):
+    self.packer = CANPacker("tesla_can")
+    self.relay = EpasStatusRelay(self.packer)
+
+  def _cs(self, ts, eac_status=2, autopark=False, stock_lkas=False):
+    return SimpleNamespace(epas_sys_status={**self.REAL, "EPAS_eacStatus": eac_status}, epas_sys_status_ts=ts,
+                           autopark=autopark, out=SimpleNamespace(stockLkas=stock_lkas))
+
+  def _real_bytes(self, eac_status):
+    dat = bytearray(self.packer.make_can_msg("EPAS_sysStatus", 0, {**self.REAL, "EPAS_eacStatus": eac_status})[1])
+    dat[7] = epas_checksum(dat)
+    return bytes(dat)
+
+  def test_active_shown_as_available(self):
+    (addr, dat, bus), = self.relay.update(self._cs(1))
+    self.assertEqual((0x370, 2), (addr, bus))
+    self.assertEqual(self._real_bytes(1), dat)
+    self.assertEqual(1, dat[6] >> 5)
+    self.assertEqual(7, dat[6] & 0xF)
+
+  def test_other_states_copied_as_they_are(self):
+    for ts, eac_status in enumerate((0, 1, 3), start=1):
+      (_, dat, _), = self.relay.update(self._cs(ts, eac_status))
+      self.assertEqual(self._real_bytes(eac_status), dat)
+
+  def test_exact_copy_while_the_ecu_steers(self):
+    for ts, kwargs in enumerate(({"autopark": True}, {"stock_lkas": True}), start=1):
+      (_, dat, _), = self.relay.update(self._cs(ts, **kwargs))
+      self.assertEqual(self._real_bytes(2), dat)
+
+  def test_once_per_real_frame(self):
+    self.assertEqual([], self.relay.update(self._cs(0)))
+    self.assertEqual(1, len(self.relay.update(self._cs(5))))
+    for _ in range(3):
+      self.assertEqual([], self.relay.update(self._cs(5)))
+    self.assertEqual(1, len(self.relay.update(self._cs(6))))
+
+  def test_only_on_hw1(self):
+    for candidate, expected in ((CAR.TESLA_MODEL_S_HW1, True), (CAR.TESLA_MODEL_X_HW1, True), (CAR.TESLA_MODEL_S_HW2, False),
+                                (CAR.TESLA_MODEL_S_HW3, False)):
+      CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], True, False, False)
+      CP_SP = CarInterface.get_params_sp(CP, candidate, gen_empty_fingerprint(), [], True, False, False)
+      self.assertEqual(expected, CarInterface(CP, CP_SP).CC.epas_status_relay is not None, candidate)
 
 
 class TestHw1SpeedLimit(unittest.TestCase):

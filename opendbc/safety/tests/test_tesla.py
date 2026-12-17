@@ -850,6 +850,133 @@ class TestTeslaLegacyHW1Autopark(unittest.TestCase):
       self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
 
 
+class TestTeslaLegacyHW1EpasStatus(unittest.TestCase):
+  # openpilot passes EPAS_sysStatus to the AP1 ECU with EAC_ACTIVE shown as EAC_AVAILABLE
+  INHIBITED, AVAILABLE, ACTIVE, FAULT = 0, 1, 2, 3
+  MSG = 0x370
+
+  def _init_safety(self, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    flags = hw | (TeslaSafetyFlags.LONG_CONTROL if long else 0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(flags)))
+    self.safety.init_tests()
+
+  def setUp(self):
+    self._init_safety()
+    self.packer = CANPacker("tesla_can")
+    self.counter = 0
+
+  def _frame(self, eac_status, counter, angle=12.3, torque=-0.4):
+    values = {"EPAS_eacStatus": eac_status, "EPAS_sysStatusCounter": counter, "EPAS_internalSAS": angle,
+              "EPAS_torsionBarTorque": torque, "EPAS_handsOnLevel": 1, "EPAS_currentTuneMode": 2}
+    dat = bytearray(self.packer.make_can_msg("EPAS_sysStatus", 0, values)[1])
+    dat[7] = (sum(dat[:7]) + 0x70 + 0x03) & 0xFF
+    return bytes(dat)
+
+  def _real(self, eac_status):
+    self.counter = (self.counter + 1) % 16
+    dat = self._frame(eac_status, self.counter)
+    forwarded = self.safety.safety_fwd_hook(0, self.MSG) != -1
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, self.MSG, 8, dat)))
+    return dat, forwarded
+
+  def _copy(self, dat, eac_status=None, bus=2):
+    dat = bytearray(dat)
+    if eac_status is not None:
+      dat[6] = (dat[6] & 0x1F) | (eac_status << 5)
+      dat[7] = (sum(dat[:7]) + 0x73) & 0xFF
+    return self.safety.safety_tx_hook(common.make_msg(bus, self.MSG, 8, bytes(dat)))
+
+  def test_assist_active_shown_as_available(self):
+    dat, forwarded = self._real(self.ACTIVE)
+    self.assertTrue(forwarded)
+    self.assertTrue(self._copy(dat, self.AVAILABLE))
+    # openpilot's copy now replaces the real frame
+    for _ in range(20):
+      dat, forwarded = self._real(self.ACTIVE)
+      self.assertFalse(forwarded)
+      self.assertTrue(self._copy(dat, self.AVAILABLE))
+
+  def test_exact_copies(self):
+    for eac_status in (self.INHIBITED, self.AVAILABLE, self.ACTIVE, self.FAULT):
+      dat, _ = self._real(eac_status)
+      self.assertTrue(self._copy(dat))
+
+  def test_only_active_to_available(self):
+    dat, _ = self._real(self.ACTIVE)
+    for eac_status in (self.INHIBITED, self.FAULT, 4, 7):
+      self.assertFalse(self._copy(dat, eac_status))
+    for real, fake in ((self.AVAILABLE, self.ACTIVE), (self.INHIBITED, self.AVAILABLE), (self.FAULT, self.AVAILABLE)):
+      dat, _ = self._real(real)
+      self.assertFalse(self._copy(dat, fake))
+
+  def test_everything_else_must_match(self):
+    dat, _ = self._real(self.ACTIVE)
+    for byte in range(7):
+      for bit in range(8):
+        if byte == 6 and bit >= 5:
+          continue  # eacStatus
+        changed = bytearray(dat)
+        changed[byte] ^= 1 << bit
+        changed[7] = (sum(changed[:7]) + 0x73) & 0xFF
+        self.assertFalse(self._copy(changed), (byte, bit))
+    bad_checksum = bytearray(dat)
+    bad_checksum[7] ^= 1
+    self.assertFalse(self._copy(bad_checksum))
+    self.assertTrue(self._copy(dat, self.AVAILABLE))
+
+  def test_latest_two_real_frames(self):
+    self.assertFalse(self._copy(self._frame(self.ACTIVE, 1)))  # nothing real seen yet
+    old, _ = self._real(self.ACTIVE)
+    prev, _ = self._real(self.ACTIVE)
+    latest, _ = self._real(self.ACTIVE)
+    self.assertTrue(self._copy(latest, self.AVAILABLE))
+    self.assertTrue(self._copy(prev, self.AVAILABLE))
+    self.assertFalse(self._copy(old, self.AVAILABLE))
+
+  def test_real_frame_forwarded_again_when_copies_stop(self):
+    dat, _ = self._real(self.ACTIVE)
+    self.assertTrue(self._copy(dat, self.AVAILABLE))
+    self.assertFalse(self._real(self.ACTIVE)[1])
+    self.assertFalse(self._real(self.ACTIVE)[1])
+    for _ in range(5):
+      self.assertTrue(self._real(self.ACTIVE)[1])
+    # a rejected copy doesn't block anything
+    dat, _ = self._real(self.ACTIVE)
+    self.assertFalse(self._copy(dat, self.FAULT))
+    self.assertTrue(self._real(self.ACTIVE)[1])
+
+  def test_stock_steering_keeps_active(self):
+    # Autopark: the ECU steers itself and must see the rack follow it
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 1 << 6, 0])))
+    dat, _ = self._real(self.ACTIVE)
+    self.assertFalse(self._copy(dat, self.AVAILABLE))
+    self.assertTrue(self._copy(dat))
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 0, 0])))
+    dat, _ = self._real(self.ACTIVE)
+    self.assertTrue(self._copy(dat, self.AVAILABLE))
+
+  def test_only_to_the_ecu(self):
+    dat, _ = self._real(self.ACTIVE)
+    for bus in (0, 1):
+      self.assertFalse(self._copy(dat, bus=bus))
+
+  def test_stock_longitudinal(self):
+    self._init_safety(long=False)
+    dat, _ = self._real(self.ACTIVE)
+    self.assertTrue(self._copy(dat, self.AVAILABLE))
+    self.assertFalse(self._real(self.ACTIVE)[1])
+
+  def test_other_legacy_cars_are_unaffected(self):
+    for hw in (TeslaSafetyFlags.FLAG_HW2, TeslaSafetyFlags.FLAG_HW3):
+      self._init_safety(hw=hw)
+      dat = self._frame(self.ACTIVE, 1)
+      self.safety.safety_rx_hook(common.make_msg(0, self.MSG, 8, dat))
+      self.assertFalse(self._copy(dat))
+      self.assertNotEqual(-1, self.safety.safety_fwd_hook(0, self.MSG))
+
+
 class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
   REAL = [bytes.fromhex(h) for h in ("40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2")]
   UP_5, DN_5, UP_1, DN_1 = 4, 8, 16, 32
