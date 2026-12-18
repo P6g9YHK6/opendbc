@@ -1011,10 +1011,11 @@ class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
   REAL = [bytes.fromhex(h) for h in ("40850400000002b8", "4085040000001275", "408504000000223f", "40850400000032f2")]
   UP_5, DN_5, UP_1, DN_1 = 4, 8, 16, 32
 
-  def _init_safety(self, param_sp=TeslaSafetyFlagsSP.MADS_STALK | TeslaSafetyFlagsSP.SET_SPEED_FOLLOW, hw=TeslaSafetyFlags.FLAG_HW1):
+  def _init_safety(self, param_sp=TeslaSafetyFlagsSP.MADS_STALK | TeslaSafetyFlagsSP.SET_SPEED_FOLLOW, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
     self.safety = libsafety_py.libsafety
     self.safety.set_current_safety_param_sp(param_sp)
-    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(hw | TeslaSafetyFlags.LONG_CONTROL)))
+    flags = hw | (TeslaSafetyFlags.LONG_CONTROL if long else 0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(flags)))
     self.safety.init_tests()
 
   def setUp(self):
@@ -1050,6 +1051,18 @@ class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
           self._real(real)
           self.assertTrue(self._tx(self._press(real, lever)))
           self.assertFalse(self._tx(self._press(real, lever)))  # one per real frame
+
+  def test_stock_longitudinal(self):
+    # the follower only needs the car's cruise engaged, not openpilot longitudinal (Alpha)
+    self._init_safety(long=False)
+    self._cruise(False)
+    self._cruise(True)  # engaging the car's cruise allows controls
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._real(self.REAL[0])
+    self.assertTrue(self._tx(self._press(self.REAL[0], self.UP_5)))
+    self._cruise(False)
+    self._real(self.REAL[1])
+    self.assertFalse(self._tx(self._press(self.REAL[1], self.UP_5)))
 
   def test_no_real_frame_yet(self):
     self.assertFalse(self._tx(self._press(self.REAL[0], self.UP_5)))
