@@ -342,6 +342,15 @@ class TestHW1Autopark(unittest.TestCase):
               (1, 9, False), (1, 8, False), (0, 8, False), (0, 4, False), (0, 4, True)]
     self.assertEqual([False] * 11 + [True], self._run(self._cs(), frames))
 
+  def test_real_completed_autopark(self):
+    # drive 000013c7 seg 4: the ECU is done (APC_COMPLETE) while cruise stays on until the car is in Park
+    cs = self._cs()
+    frames = [(0, 4, False), (1, 5, False), (1, 5, True), (1, 6, True), (0, 7, True), (0, 7, True), (0, 7, False)]
+    self.assertEqual([False] * 7, self._run(cs, frames))
+    self.assertFalse(cs.autopark)
+    # the driver engaging afterwards counts again
+    self.assertEqual([True], self._run(cs, [(0, 4, True)]))
+
   def test_not_started_while_cruising(self):
     cs = self._cs()
     self.assertEqual([True, True, True], self._run(cs, [(0, 4, True), (1, 5, True), (1, 6, True)]))

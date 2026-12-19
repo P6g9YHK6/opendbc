@@ -194,14 +194,17 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
 
     // HW1 Autopark/Summon: the AP1 ECU steers with ANGLE_CONTROL and drives with the APC states of
     // DAS_control. HW1 has no DI_autoparkState, so its own commands tell us. Like stock LKAS, only a start
-    // while openpilot isn't engaged counts, and it ends as soon as the ECU stops.
+    // while openpilot isn't engaged counts. It ends once the ECU has stopped and the car's cruise is off: after
+    // APC_COMPLETE the ECU still holds the car on the brakes with cruise on until it is in Park, and a gap in
+    // DAS_control there faults the cruise control.
     if (safety_setup.tesla_legacy_hw1 && ((msg->addr == 0x488U) || (msg->addr == safety_setup.tesla_legacy_das_control_msg))) {
       uint8_t acc_state = safety.tesla_legacy_stock_acc_state;
       bool apc_active = (acc_state == 5U) ||   // APC_BACKWARD
                         (acc_state == 6U) ||   // APC_FORWARD
                         (acc_state == 9U) ||   // APC_PAUSE
                         (acc_state == 11U);    // APC_SELFPARK_START
-      bool stock_autopark_now = (safety.tesla_legacy_stock_steer_type == 1U) || apc_active;  // ANGLE_CONTROL
+      bool still_holding = safety.tesla_legacy_stock_autopark && safety.tesla_legacy_cruise_engaged;
+      bool stock_autopark_now = (safety.tesla_legacy_stock_steer_type == 1U) || apc_active || still_holding;  // ANGLE_CONTROL
 
       if (stock_autopark_now && !safety.tesla_legacy_stock_autopark_prev && !safety.controls_allowed) {
         safety.tesla_legacy_stock_autopark = true;
