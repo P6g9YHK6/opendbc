@@ -54,9 +54,11 @@ class CarState(CarStateBase, CarStateExt):
 
   def update_hw1_autopark(self, steer_type: int, acc_state: int, cruise_enabled: bool):
     # HW1 has no DI_autoparkState: the AP1 ECU parking the car shows as angle steering or an Autopark speed state.
-    # Same latch as tesla_legacy.h. The car reports cruise on meanwhile, which is not the driver engaging.
+    # Same latch as tesla_legacy.h. The car reports cruise on meanwhile, which is not the driver engaging, and keeps it
+    # on after APC_COMPLETE while the ECU holds the car until it is in Park: it isn't over before cruise is off.
     autopark_now = steer_type == 1 or acc_state in (5, 6, 9, 11)  # ANGLE_CONTROL; APC_BACKWARD, APC_FORWARD, APC_PAUSE, APC_SELFPARK_START
-    self.update_autopark_state("ACTIVE" if autopark_now else "", cruise_enabled)
+    still_holding = self.autopark and cruise_enabled
+    self.update_autopark_state("ACTIVE" if autopark_now or still_holding else "", cruise_enabled)
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     if self.CP.carFingerprint in LEGACY_CARS:

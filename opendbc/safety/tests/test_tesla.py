@@ -746,7 +746,7 @@ class TestTeslaLegacyHW1Longitudinal(unittest.TestCase):
 class TestTeslaLegacyHW1Autopark(unittest.TestCase):
   # HW1 has no DI_autoparkState: the AP1 ECU's own commands show it is parking the car
   NONE, ANGLE_CONTROL, LANE_KEEP = 0, 1, 2
-  ACC_ON, APC_BACKWARD, APC_FORWARD, APC_ABORT, CANCEL_SILENT = 4, 5, 6, 8, 13
+  ACC_ON, APC_BACKWARD, APC_FORWARD, APC_COMPLETE, APC_ABORT, CANCEL_SILENT = 4, 5, 6, 7, 8, 13
 
   def _init_safety(self, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
     self.safety = libsafety_py.libsafety
@@ -765,6 +765,9 @@ class TestTeslaLegacyHW1Autopark(unittest.TestCase):
 
   def _stock_das_control(self, acc_state):
     self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_Control, 8, bytes([0, acc_state << 4]) + bytes(6)))
+
+  def _cruise(self, state):
+    self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, state << 4]) + bytes(6)))  # DI_state
 
   def _op_steer(self):
     return self.safety.safety_tx_hook(common.make_msg(0, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 0, 0])))
@@ -799,6 +802,21 @@ class TestTeslaLegacyHW1Autopark(unittest.TestCase):
     self._stock_steer(self.NONE)
     self._stock_das_control(self.CANCEL_SILENT)
     self._assert_autopark(False)
+
+  def test_holds_until_cruise_is_off(self):
+    # drive 000013c7 seg 4: 0.4 s without DAS_control between APC_COMPLETE and Park faulted the cruise control
+    for after in (1, 5):  # STANDBY, FAULT
+      self._init_safety()
+      self.assertTrue(self.safety.safety_tx_hook(self._op_das_control(self.CANCEL_SILENT)))
+      self._stock_steer(self.ANGLE_CONTROL)
+      self._stock_das_control(self.APC_FORWARD)
+      self._cruise(3)  # STANDSTILL
+      self._stock_steer(self.NONE)
+      self._stock_das_control(self.APC_COMPLETE)
+      self._assert_autopark(True)
+      self._cruise(after)
+      self._stock_das_control(self.APC_COMPLETE)
+      self._assert_autopark(False)
 
   def test_apc_state_alone_starts_it(self):
     self._stock_steer(self.NONE)
