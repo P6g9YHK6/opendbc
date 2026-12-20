@@ -1,9 +1,11 @@
+import math
 import re
 import unittest
 from types import SimpleNamespace
 
 from opendbc.car import gen_empty_fingerprint
 from opendbc.can import CANPacker
+from opendbc.can.parser import CANParser
 from opendbc.car.structs import CarParams, CarParamsSP, CarState, CarStateSP as CarStateSP_
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.fingerprints import FW_VERSIONS
@@ -11,6 +13,7 @@ from opendbc.car.tesla.radar_interface import RADAR_START_ADDR
 from opendbc.car.tesla.values import CAR, LEGACY_CARS, TeslaSafetyFlags
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.tesla.ap_status_relay import ApStatusRelay, ap_status_checksum
+from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AUTOPILOT_OFF_SIGNALS, AutopilotOffRelay, das_status2_checksum
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
 Ecu = CarParams.Ecu
@@ -422,6 +425,65 @@ class TestHW1ApStatus(unittest.TestCase):
       self.assertEqual(expected, CarInterface(CP, CP_SP).CC.ap_status_relay is not None, candidate)
 
 
+class TestHW1AutopilotOff(unittest.TestCase):
+  # drive 000013ce seg 47: after the second stalk pull, with the failure cleared, and before it
+  STATUS2 = {"failed": "ff6100043180f091", "cleared": "ff2100043180f051", "idle": "0020e000308090cc"}
+  MATRIX3 = {"failed": "0020000000000000", "cleared": "0000000000000000", "idle": "0000000000000000"}
+
+  def setUp(self):
+    self.relay = AutopilotOffRelay(CANPacker("tesla_can"))
+    self.parser = CANParser("tesla_can", [(name, math.nan) for name in AUTOPILOT_OFF_SIGNALS], 2)
+    self.ts = 0
+
+  def _update(self, state, engaged, autopark=False, stock_lkas=False):
+    self.ts += 1_000_000_000
+    self.parser.update([(self.ts, [(0x389, bytes.fromhex(self.STATUS2[state]), 2), (0x349, bytes.fromhex(self.MATRIX3[state]), 2)])])
+    self.cs = SimpleNamespace(autopark=autopark, out=SimpleNamespace(stockLkas=stock_lkas),
+                              autopilot_off_msgs={name: (dict(self.parser.vl[name]), self.parser.ts_nanos[name][signal])
+                                                  for name, signal in AUTOPILOT_OFF_SIGNALS.items()})
+    return [(addr, dat.hex(), bus) for addr, dat, bus in self.relay.update(self.cs, engaged)]
+
+  def _frames(self, state):
+    return [(0x389, self.STATUS2[state], 0), (0x349, self.MATRIX3[state], 0)]
+
+  def test_cleared_while_engaged(self):
+    self.assertEqual(self._frames("cleared"), self._update("failed", True))
+
+  def test_unchanged_otherwise(self):
+    self.assertEqual(self._frames("idle"), self._update("idle", True))
+    self.assertEqual(self._frames("failed"), self._update("failed", False))
+    self.assertEqual(self._frames("failed"), self._update("failed", True, autopark=True))
+    self.assertEqual(self._frames("failed"), self._update("failed", True, stock_lkas=True))
+
+  def test_stays_cleared_after_disengaging(self):
+    self._update("failed", True)
+    self.assertEqual(self._frames("cleared"), self._update("failed", False))
+    self._update("idle", False)
+    self.assertEqual(self._frames("failed"), self._update("failed", False))
+
+  def test_every_bit_is_kept(self):
+    for byte in range(8):
+      for bit in range(8):
+        dat = bytearray(8)
+        dat[byte] = 1 << bit
+        self.STATUS2 = {"x": bytes(dat[:7] + bytes([das_status2_checksum(dat)])).hex()}
+        self.MATRIX3 = {"x": dat.hex()}
+        self.assertEqual(self._frames("x"), self._update("x", False))
+
+  def test_once_per_real_frame(self):
+    self._update("idle", True)
+    self.assertEqual([], self.relay.update(self.cs, True))
+    none = SimpleNamespace(autopark=False, out=SimpleNamespace(stockLkas=False), autopilot_off_msgs={n: ({}, 0) for n in AUTOPILOT_OFF_SIGNALS})
+    self.assertEqual([], AutopilotOffRelay(CANPacker("tesla_can")).update(none, True))
+
+  def test_only_on_hw1(self):
+    for candidate, expected in ((CAR.TESLA_MODEL_S_HW1, True), (CAR.TESLA_MODEL_X_HW1, True), (CAR.TESLA_MODEL_S_HW2, False),
+                                (CAR.TESLA_MODEL_S_HW3, False)):
+      CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], True, False, False)
+      CP_SP = CarInterface.get_params_sp(CP, candidate, gen_empty_fingerprint(), [], True, False, False)
+      self.assertEqual(expected, CarInterface(CP, CP_SP).CC.autopilot_off_relay is not None, candidate)
+
+
 class TestHw1SpeedLimit(unittest.TestCase):
   NOW = 100_000_000_000
 
@@ -444,8 +506,11 @@ class TestHw1SpeedLimit(unittest.TestCase):
         self.assertEqual(0., self._limit(**kwargs))
 
   def test_ap_party_message_only_on_hw1(self):
-    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 1), (CAR.TESLA_MODEL_X_HW1, 1), (CAR.TESLA_MODEL_S_HW2, 0)):
-      self.assertEqual(count, len(CarStateExt.get_ap_party_messages(CarInterface.get_non_essential_params(candidate))))
+    hw1 = ["AutopilotStatus", "DAS_status2", "DAS_warningMatrix3"]
+    for candidate, names in ((CAR.TESLA_MODEL_S_HW1, hw1), (CAR.TESLA_MODEL_X_HW1, hw1), (CAR.TESLA_MODEL_S_HW2, [])):
+      messages = CarStateExt.get_ap_party_messages(CarInterface.get_non_essential_params(candidate))
+      self.assertEqual(names, [name for name, _ in messages])
+      self.assertTrue(all(math.isnan(freq) for _, freq in messages))  # never a CAN error
 
 
 class TestSetSpeedFollow(unittest.TestCase):

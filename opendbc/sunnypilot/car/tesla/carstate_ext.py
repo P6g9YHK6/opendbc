@@ -13,6 +13,7 @@ from opendbc.can import CANDefine
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.tesla.values import CAR, DBC, CANBUS
+from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AUTOPILOT_OFF_SIGNALS
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -60,6 +61,7 @@ class CarStateExt:
     self.stw_actn_rq_ts = 0
     self.ap_status: dict[str, float] = {}
     self.ap_status_ts = 0
+    self.autopilot_off_msgs: dict[str, tuple[dict[str, float], int]] = {name: ({}, 0) for name in AUTOPILOT_OFF_SIGNALS}
     self.speed_units: str | None = None
     self.stalk_up_prev = False
     self.stalk_down_prev = False
@@ -208,6 +210,9 @@ class CarStateExt:
       # the latest real AutopilotStatus, passed on to the car (ap_status_relay.py)
       self.ap_status = copy.copy(cp_ap_party.vl["AutopilotStatus"])
       self.ap_status_ts = cp_ap_party.ts_nanos["AutopilotStatus"]["DAS_statusCounter"]
+      # same for the messages that say Autopilot is off (autopilot_off_relay.py)
+      self.autopilot_off_msgs = {name: (copy.copy(cp_ap_party.vl[name]), cp_ap_party.ts_nanos[name][signal])
+                                 for name, signal in AUTOPILOT_OFF_SIGNALS.items()}
       ret_sp.speedLimit = self.hw1_speed_limit(cp_ap_party, speed_units)
       return
     try:
@@ -237,8 +242,8 @@ class CarStateExt:
 
   @staticmethod
   def get_ap_party_messages(CP: structs.CarParams) -> list[tuple[str, float]]:
-    # no alive check: only drives speed limit features, and must never cause a CAN error
-    return [("AutopilotStatus", math.nan)] if CP.carFingerprint in HW1_CARS else []
+    # no alive check: only drives speed limit and cluster features, and must never cause a CAN error
+    return [(name, math.nan) for name in ("AutopilotStatus", *AUTOPILOT_OFF_SIGNALS)] if CP.carFingerprint in HW1_CARS else []
 
   @staticmethod
   def get_chassis_messages(CP: structs.CarParams) -> list[tuple[str, float]]:

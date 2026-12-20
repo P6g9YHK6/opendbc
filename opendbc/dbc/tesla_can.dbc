@@ -765,6 +765,12 @@ BO_ 921 AutopilotStatus: 8 XXX
  SG_ DAS_statusChecksum : 56|8@1+ (1,0) [0|0] "" XXX
 
 CM_ BO_ 905 "NOTE: Unity DBC has DAS_relaxCruiseLimits (bit 31) and DAS_csaState (bit 32) here — that layout is incorrect. xnor removed relaxCruiseLimits, moved csaState to DAS_status (921), and moved lssState here. xnor layout is authoritative.";
+BO_ 841 DAS_warningMatrix3: 8 XXX
+ SG_ DAS_w193_w205 : 0|13@1+ (1,0) [0|8191] "" XXX
+ SG_ DAS_w206 : 13|1@1+ (1,0) [0|1] "" XXX
+ SG_ DAS_w207_w224 : 14|18@1+ (1,0) [0|262143] "" XXX
+ SG_ DAS_w225_w256 : 32|32@1+ (1,0) [0|4294967295] "" XXX
+
 BO_ 905 DAS_status2: 8 XXX
  SG_ DAS_accSpeedLimit : 0|10@1+ (0.2,0) [0|204.6] "mph" XXX
  SG_ DAS_pmmObstacleSeverity : 10|3@1+ (1,0) [0|7] "" XXX

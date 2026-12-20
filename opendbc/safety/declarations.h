@@ -369,6 +369,11 @@ typedef struct {
   uint8_t tesla_legacy_ap_status_last[2][8];   // HW1: the two latest real AutopilotStatus, which openpilot's copy for the car must match
   uint8_t tesla_legacy_ap_status_seen;         // how many of them are valid
   uint8_t tesla_legacy_ap_status_copy_frames;  // real frames left before the real one is forwarded again
+  // HW1: DAS_status2 and DAS_warningMatrix3, which say Autopilot is off after a double stalk pull. Same use as above.
+  uint8_t tesla_legacy_ap_off_last[2][2][8];
+  uint8_t tesla_legacy_ap_off_seen[2];
+  uint8_t tesla_legacy_ap_off_copy_frames[2];
+  bool tesla_legacy_ap_off_cleared[2];         // cleared while engaged, so it may stay cleared until the ECU drops it
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;
