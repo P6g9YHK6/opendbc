@@ -10,6 +10,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
 from opendbc.sunnypilot.car.tesla.set_speed_follow import SetSpeedFollowController
 from opendbc.sunnypilot.car.tesla.ap_status_relay import ApStatusRelay
+from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AutopilotOffRelay
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
@@ -46,8 +47,10 @@ class CarController(CarControllerBase, CoopSteeringCarController):
       self.set_speed_follow = SetSpeedFollowController(CANPacker(dbc_names[Bus.party]))
 
     self.ap_status_relay = None
+    self.autopilot_off_relay = None
     if CP.carFingerprint in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       self.ap_status_relay = ApStatusRelay(CANPacker(dbc_names[Bus.party]))
+      self.autopilot_off_relay = AutopilotOffRelay(CANPacker(dbc_names[Bus.party]))
 
   def update(self, CC, CC_SP, CS, now_nanos):
     CoopSteeringCarController.update_coop_steering(self, self.CP_SP)
@@ -100,6 +103,10 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     # No side collision alarm on the cluster for openpilot's own steering (HW1)
     if self.ap_status_relay is not None:
       can_sends.extend(self.ap_status_relay.update(CS, lat_active))
+
+    # No "Autopilot is disabled" on the cluster for a double stalk pull (HW1)
+    if self.autopilot_off_relay is not None:
+      can_sends.extend(self.autopilot_off_relay.update(CS, CC.enabled or CC.latActive))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

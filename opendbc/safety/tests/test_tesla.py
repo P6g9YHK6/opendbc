@@ -868,6 +868,132 @@ class TestTeslaLegacyHW1Autopark(unittest.TestCase):
       self.assertFalse(self._stock_forwarded(MSG_DAS_steeringControl))
 
 
+class TestTeslaLegacyHW1AutopilotOff(unittest.TestCase):
+  # openpilot passes DAS_status2 and DAS_warningMatrix3 on to the car without "Autopilot is disabled" after a double stalk pull
+  # drive 000013ce seg 47: the frames before and after the second pull
+  STATUS2, MATRIX3 = 0x389, 0x349
+  IDLE = {STATUS2: "ff2100043180e041", MATRIX3: "0000000000000000"}
+  FAILED = {STATUS2: "ff6100043180f091", MATRIX3: "0020000000000000"}
+  MASK = {STATUS2: 0xC0, MATRIX3: 0x20}
+  FRAMES = {STATUS2: 2, MATRIX3: 1}  # real frames lost at most when the copies stop
+
+  def _init_safety(self, hw=TeslaSafetyFlags.FLAG_HW1, long=True):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    flags = hw | (TeslaSafetyFlags.LONG_CONTROL if long else 0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(flags)))
+    self.safety.init_tests()
+
+  def setUp(self):
+    self._init_safety()
+    self.safety.set_controls_allowed(True)
+
+  def _real(self, addr, dat):
+    dat = bytes.fromhex(dat)
+    forwarded = self.safety.safety_fwd_hook(2, addr) != -1
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(2, addr, 8, dat)))
+    return dat, forwarded
+
+  def _tx(self, addr, dat, bus=0):
+    dat = bytearray(dat)
+    if addr == self.STATUS2:
+      dat[7] = (sum(dat[:7]) + 0x8C) & 0xFF
+    return self.safety.safety_tx_hook(common.make_msg(bus, addr, 8, bytes(dat)))
+
+  def _cleared(self, addr, dat):
+    dat = bytearray(dat)
+    dat[1] &= ~self.MASK[addr] & 0xFF
+    return dat
+
+  def test_cleared_while_engaged(self):
+    for long in (True, False):
+      self._init_safety(long=long)
+      for addr in self.MASK:
+        self.safety.set_controls_allowed(True)
+        dat, forwarded = self._real(addr, self.IDLE[addr])
+        self.assertTrue(forwarded)
+        self.assertTrue(self._tx(addr, dat))
+        for _ in range(10):
+          dat, forwarded = self._real(addr, self.FAILED[addr])
+          self.assertFalse(forwarded)
+          self.assertTrue(self._tx(addr, self._cleared(addr, dat)))
+
+  def test_lateral_only(self):
+    self.safety.set_controls_allowed(False)
+    self.safety.set_controls_allowed_lateral(True)
+    for addr in self.MASK:
+      dat, _ = self._real(addr, self.FAILED[addr])
+      self.assertTrue(self._tx(addr, self._cleared(addr, dat)))
+
+  def test_not_cleared_when_not_engaged(self):
+    self.safety.set_controls_allowed(False)
+    for addr in self.MASK:
+      dat, _ = self._real(addr, self.FAILED[addr])
+      self.assertFalse(self._tx(addr, self._cleared(addr, dat)))
+      self.assertTrue(self._tx(addr, dat))
+
+  def test_stays_cleared_after_disengaging(self):
+    for addr in self.MASK:
+      self.safety.set_controls_allowed(True)
+      dat, _ = self._real(addr, self.FAILED[addr])
+      self.assertTrue(self._tx(addr, self._cleared(addr, dat)))
+      self.safety.set_controls_allowed(False)
+      for _ in range(3):
+        dat, _ = self._real(addr, self.FAILED[addr])
+        self.assertTrue(self._tx(addr, self._cleared(addr, dat)))
+      # the next one, without openpilot, is shown
+      self._real(addr, self.IDLE[addr])
+      for _ in range(2):
+        dat, _ = self._real(addr, self.FAILED[addr])
+      self.assertFalse(self._tx(addr, self._cleared(addr, dat)))
+
+  def test_not_cleared_during_autopark(self):
+    self.safety.set_controls_allowed(False)
+    self.safety.safety_rx_hook(common.make_msg(2, MSG_DAS_steeringControl, 4, bytes([0x40, 0, 1 << 6, 0])))
+    self.safety.set_controls_allowed(True)
+    for addr in self.MASK:
+      dat, _ = self._real(addr, self.FAILED[addr])
+      self.assertFalse(self._tx(addr, self._cleared(addr, dat)))
+      self.assertTrue(self._tx(addr, dat))
+
+  def test_everything_else_must_match(self):
+    for addr, mask in self.MASK.items():
+      for real in (self.IDLE[addr], self.FAILED[addr]):
+        dat, _ = self._real(addr, real)
+        self._real(addr, real)
+        for bit in range(56 if addr == self.STATUS2 else 64):
+          changed = bytearray(dat)
+          changed[bit // 8] ^= 1 << (bit % 8)
+          only_clears = bit // 8 == 1 and mask >> (bit % 8) & 1 and not changed[1] & mask
+          self.assertEqual(bool(only_clears), self._tx(addr, changed), (hex(addr), real, bit))
+
+  def test_checksum_and_bus(self):
+    dat, _ = self._real(self.STATUS2, self.IDLE[self.STATUS2])
+    self.assertFalse(self.safety.safety_tx_hook(common.make_msg(0, self.STATUS2, 8, dat[:7] + bytes([dat[7] ^ 1]))))
+    for addr in self.MASK:
+      dat, _ = self._real(addr, self.IDLE[addr])
+      self.assertFalse(self._tx(addr, dat, bus=2))
+
+  def test_nothing_before_a_real_frame(self):
+    for addr in self.MASK:
+      self.assertFalse(self._tx(addr, bytes(8)))
+
+  def test_forwarded_again_when_copies_stop(self):
+    for addr, frames in self.FRAMES.items():
+      dat, _ = self._real(addr, self.IDLE[addr])
+      self.assertTrue(self._tx(addr, dat))
+      self.assertEqual([False] * frames + [True] * 3, [self._real(addr, self.IDLE[addr])[1] for _ in range(frames + 3)])
+
+  def test_only_on_hw1(self):
+    for hw in (TeslaSafetyFlags.FLAG_HW2, TeslaSafetyFlags.FLAG_HW3):
+      self._init_safety(hw)
+      self.safety.set_controls_allowed(True)
+      for addr in self.MASK:
+        dat, forwarded = self._real(addr, self.IDLE[addr])
+        self.assertTrue(forwarded)
+        self.assertFalse(self._tx(addr, dat))
+
+
 class TestTeslaLegacyHW1ApStatus(unittest.TestCase):
   # openpilot passes AutopilotStatus on to the car with the side collision alarm cleared while it steers
   MSG = 0x399

@@ -65,6 +65,44 @@ static bool tesla_legacy_ap_status_copy_valid(const CANPacket_t *msg) {
   return valid && checksum_ok;
 }
 
+// HW1: with Autopilot switched off in the car, the AP1 ECU answers a double stalk pull, which was meant for
+// openpilot, with an activation failure on the cluster: DAS_activationFailureStatus in DAS_status2 (0x389) and bit 13
+// of DAS_warningMatrix3 (0x349). openpilot passes both messages on like AutopilotStatus, with only that cleared.
+#define TESLA_LEGACY_AP_OFF_MSGS 2
+static const uint32_t TESLA_LEGACY_AP_OFF_ADDR[TESLA_LEGACY_AP_OFF_MSGS] = {0x389U, 0x349U};
+static const uint8_t TESLA_LEGACY_AP_OFF_MASK[TESLA_LEGACY_AP_OFF_MSGS] = {0xC0U, 0x20U};  // in byte 1
+// Real frames that may go missing once the copies stop. DAS_status2 (2Hz) also comes as two frames 20 ms apart.
+static const uint8_t TESLA_LEGACY_AP_OFF_FRAMES[TESLA_LEGACY_AP_OFF_MSGS] = {2U, 1U};
+
+static bool tesla_legacy_ap_off_copy_valid(const CANPacket_t *msg, int n) {
+  const uint8_t mask = TESLA_LEGACY_AP_OFF_MASK[n];
+  const bool has_checksum = TESLA_LEGACY_AP_OFF_ADDR[n] == 0x389U;
+  const bool may_clear = (safety.controls_allowed || safety.controls_allowed_lateral || safety.tesla_legacy_ap_off_cleared[n]) &&
+                         !safety.tesla_legacy_stock_autopark && !safety.tesla_legacy_stock_lkas;
+  bool valid = false;
+
+  for (int f = 0; f < (int)safety.tesla_legacy_ap_off_seen[n]; f++) {
+    const uint8_t *real = safety.tesla_legacy_ap_off_last[n][f];
+    bool same = (msg->data[1] & (uint8_t)~mask) == (real[1] & (uint8_t)~mask);
+    for (int i = 0; i < 8; i++) {
+      if ((i != 1) && !(has_checksum && (i == 7))) {
+        same = same && (msg->data[i] == real[i]);
+      }
+    }
+    const bool flag_ok = ((msg->data[1] & mask) == (real[1] & mask)) || (may_clear && ((msg->data[1] & mask) == 0U));
+    valid = valid || (same && flag_ok);
+  }
+
+  if (has_checksum) {
+    uint8_t sum = 0x8CU;  // 0x389: 0x89 + 0x03
+    for (int i = 0; i < 7; i++) {
+      sum = (uint8_t)(sum + msg->data[i]);
+    }
+    valid = valid && (msg->data[7] == sum);
+  }
+  return valid;
+}
+
 static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
 
   // AutopilotStatus: keep the two latest real frames (HW1, see tesla_legacy_ap_status_copy_valid)
@@ -78,6 +116,25 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
     }
     if (safety.tesla_legacy_ap_status_copy_frames > 0U) {
       safety.tesla_legacy_ap_status_copy_frames--;
+    }
+  }
+
+  // The messages that say Autopilot is off: keep the two latest real frames (HW1, see tesla_legacy_ap_off_copy_valid)
+  for (int n = 0; n < TESLA_LEGACY_AP_OFF_MSGS; n++) {
+    if (safety_setup.tesla_legacy_hw1 && (msg->bus == 2U) && (msg->addr == TESLA_LEGACY_AP_OFF_ADDR[n])) {
+      for (int i = 0; i < 8; i++) {
+        safety.tesla_legacy_ap_off_last[n][1][i] = safety.tesla_legacy_ap_off_last[n][0][i];
+        safety.tesla_legacy_ap_off_last[n][0][i] = msg->data[i];
+      }
+      if (safety.tesla_legacy_ap_off_seen[n] < 2U) {
+        safety.tesla_legacy_ap_off_seen[n]++;
+      }
+      if (safety.tesla_legacy_ap_off_copy_frames[n] > 0U) {
+        safety.tesla_legacy_ap_off_copy_frames[n]--;
+      }
+      if ((msg->data[1] & TESLA_LEGACY_AP_OFF_MASK[n]) == 0U) {
+        safety.tesla_legacy_ap_off_cleared[n] = false;
+      }
     }
   }
 
@@ -316,8 +373,26 @@ static bool tesla_legacy_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  for (int n = 0; n < TESLA_LEGACY_AP_OFF_MSGS; n++) {
+    if ((msg->addr == TESLA_LEGACY_AP_OFF_ADDR[n]) &&
+        (!safety_setup.tesla_legacy_hw1 || (msg->bus != 0U) || !tesla_legacy_ap_off_copy_valid(msg, n))) {
+      violation = true;
+    }
+  }
+
   if (violation) {
     tx = false;
+  }
+
+  // Same as AutopilotStatus below, and remember that the failure was cleared
+  for (int n = 0; n < TESLA_LEGACY_AP_OFF_MSGS; n++) {
+    if (tx && (msg->addr == TESLA_LEGACY_AP_OFF_ADDR[n])) {
+      const uint8_t mask = TESLA_LEGACY_AP_OFF_MASK[n];
+      safety.tesla_legacy_ap_off_copy_frames[n] = TESLA_LEGACY_AP_OFF_FRAMES[n];
+      if (((msg->data[1] & mask) == 0U) && ((safety.tesla_legacy_ap_off_last[n][0][1] & mask) != 0U)) {
+        safety.tesla_legacy_ap_off_cleared[n] = true;
+      }
+    }
   }
 
   // While openpilot's copies keep coming, the real AutopilotStatus isn't forwarded (see the fwd hook)
@@ -341,6 +416,12 @@ static bool tesla_legacy_fwd_hook(int bus_num, int addr) {
     // real frame after a missing copy is forwarded again.
     if (safety_setup.tesla_legacy_hw1 && (addr == 0x399) && (safety.tesla_legacy_ap_status_copy_frames > 0U)) {
       block_msg = true;
+    }
+
+    for (int n = 0; n < TESLA_LEGACY_AP_OFF_MSGS; n++) {
+      if (safety_setup.tesla_legacy_hw1 && ((uint32_t)addr == TESLA_LEGACY_AP_OFF_ADDR[n]) && (safety.tesla_legacy_ap_off_copy_frames[n] > 0U)) {
+        block_msg = true;
+      }
     }
 
     // APS_eacMonitor
@@ -402,6 +483,11 @@ static safety_config tesla_legacy_init(uint16_t param) {
   safety.tesla_legacy_das_control_sent = false;
   safety.tesla_legacy_ap_status_seen = 0U;
   safety.tesla_legacy_ap_status_copy_frames = 0U;
+  for (int n = 0; n < TESLA_LEGACY_AP_OFF_MSGS; n++) {
+    safety.tesla_legacy_ap_off_seen[n] = 0U;
+    safety.tesla_legacy_ap_off_copy_frames[n] = 0U;
+    safety.tesla_legacy_ap_off_cleared[n] = false;
+  }
   for (int i = 0; i < 8; i++) {
     safety.tesla_legacy_stw_last[i] = 0U;
   }
@@ -426,6 +512,8 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {0x2b9, 0, 8, .check_relay = true, .disable_static_blocking = true},  // DAS_control
     {0x45, 0, 8, .check_relay = false},                                   // STW_ACTN_RQ (set speed follow)
     {0x399, 0, 8, .check_relay = false},                                  // AutopilotStatus to the car
+    {0x389, 0, 8, .check_relay = false},                                  // DAS_status2 to the car
+    {0x349, 0, 8, .check_relay = false},                                  // DAS_warningMatrix3 to the car
   };
 
   static const CanMsg TESLA_TX_LEGACY_HW1_STOCK_LONG_MSGS[] = {
@@ -433,6 +521,8 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {0x2b9, 0, 8, .check_relay = false, .disable_static_blocking = true},  // DAS_control (for cancel)
     {0x45, 0, 8, .check_relay = false},                                    // STW_ACTN_RQ (set speed follow)
     {0x399, 0, 8, .check_relay = false},                                   // AutopilotStatus to the car
+    {0x389, 0, 8, .check_relay = false},                                   // DAS_status2 to the car
+    {0x349, 0, 8, .check_relay = false},                                   // DAS_warningMatrix3 to the car
   };
 
   // Define RX check arrays (keeping them as is)
@@ -452,6 +542,8 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {.msg = {{0x368, 0, 8, 10U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DI_state
     {.msg = {{0x488, 2, 4, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DAS_steeringControl
     {.msg = {{0x399, 2, 8, 2U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // AutopilotStatus
+    {.msg = {{0x389, 2, 8, 2U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // DAS_status2
+    {.msg = {{0x349, 2, 8, 1U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // DAS_warningMatrix3
   };
 
   // The stalk is only a MADS input, so don't let a missing STW_ACTN_RQ block engaging
@@ -465,6 +557,8 @@ static safety_config tesla_legacy_init(uint16_t param) {
     {.msg = {{0x488, 2, 4, 50U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},   // DAS_steeringControl
     {.msg = {{0x45, 0, 8, 10U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // STW_ACTN_RQ
     {.msg = {{0x399, 2, 8, 2U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // AutopilotStatus
+    {.msg = {{0x389, 2, 8, 2U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // DAS_status2
+    {.msg = {{0x349, 2, 8, 1U, .ignore_quality_flag = true, .ignore_checksum = true, .ignore_counter = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},   // DAS_warningMatrix3
   };
 
   static RxCheck tesla_legacy_hw2_rx_checks[] = {
