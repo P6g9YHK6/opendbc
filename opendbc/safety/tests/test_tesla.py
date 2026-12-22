@@ -1269,6 +1269,37 @@ class TestTeslaLegacyHW1SetSpeedFollow(unittest.TestCase):
     self.assertNotEqual(-1, self.safety.safety_fwd_hook(0, 0x45))
 
 
+class TestTeslaLegacyHW1CruiseState(unittest.TestCase):
+  # DI_cruiseState is a 4 bit signal; only 2, 3, 4, 6 and 7 mean the car's cruise is on
+  ENGAGED = (2, 3, 4, 6, 7)
+
+  def setUp(self):
+    self.safety = libsafety_py.libsafety
+    self.safety.set_current_safety_param_sp(0)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.teslaLegacy, int(TeslaSafetyFlags.FLAG_HW1)))
+    self.safety.init_tests()
+
+  def _cruise(self, state):
+    self.assertTrue(self.safety.safety_rx_hook(common.make_msg(0, 0x368, 8, bytes([0, state << 4]) + bytes(6))))
+
+  def test_every_value(self):
+    for state in range(16):
+      with self.subTest(state=state):
+        self._cruise(0)
+        self._cruise(state)
+        engaged = state in self.ENGAGED
+        self.assertEqual(engaged, self.safety.get_cruise_engaged_prev())
+        self.assertEqual(engaged, self.safety.get_controls_allowed())
+
+  def test_undefined_values_never_alias_to_engaged(self):
+    # 10 used to read as 2 (ENABLED), 11 as STANDSTILL, and so on
+    for state in (10, 11, 12, 14, 15):
+      with self.subTest(state=state):
+        self._cruise(0)
+        self._cruise(state)
+        self.assertFalse(self.safety.get_controls_allowed())
+
+
 class TestTeslaLegacyHW1AutoHeight(unittest.TestCase):
   # real UI_rideHeightRequest frames from a Model S HW1 (2026-12-21), the screen idle
   REAL = [bytes.fromhex(h) for h in ("405b306844038000", "405b30684400f600")]

@@ -232,8 +232,8 @@ static void tesla_legacy_rx_hook(const CANPacket_t *msg) {
   // Cruise
   if (((safety_setup.tesla_legacy_external_panda) && (msg->bus == 0U) && (msg->addr == 0x256U)) ||
      ((!safety_setup.tesla_legacy_external_panda) && (msg->bus == safety_setup.tesla_legacy_chassis_bus) && (msg->addr == 0x368U))) {
-      // Cruise state
-      int cruise_state = (msg->data[1] >> 4) & 0x07U;
+      // Cruise state: all 4 bits, so an undefined 8 to 15 can't pass for an engaged state
+      int cruise_state = (msg->data[1] >> 4) & 0x0FU;
       bool cruise_engaged = (cruise_state == 2) ||  // ENABLED
                             (cruise_state == 3) ||  // STANDSTILL
                             (cruise_state == 4) ||  // OVERRIDE
