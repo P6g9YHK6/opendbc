@@ -15,6 +15,8 @@ from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.tesla.ap_status_relay import ApStatusRelay, ap_status_checksum
 from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AUTOPILOT_OFF_SIGNALS, AutopilotOffRelay, das_status2_checksum
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
+from opendbc.sunnypilot.car.tesla.auto_height import AutoHeight, REQUEST_COPIES, heights_from_params
+from opendbc.sunnypilot.car.tesla.body_info import BodyInfo, country_code, picked_height
 
 Ecu = CarParams.Ecu
 
@@ -228,8 +230,8 @@ class TestCarGps(unittest.TestCase):
         self.assertEqual(-1., ret.carGpsBearing)
 
   def test_chassis_messages_only_on_hw1(self):
-    # car GPS on both HW1 cars, the parking sensors (blind spots) only on the Model S where they were checked
-    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 4), (CAR.TESLA_MODEL_X_HW1, 2), (CAR.TESLA_MODEL_S_HW2, 0)):
+    # car GPS and the body readouts (with the parking sensors) on both HW1 cars, nothing on the others
+    for candidate, count in ((CAR.TESLA_MODEL_S_HW1, 9), (CAR.TESLA_MODEL_X_HW1, 9), (CAR.TESLA_MODEL_S_HW2, 0)):
       self.assertEqual(count, len(CarStateExt.get_chassis_messages(CarInterface.get_non_essential_params(candidate))))
 
 
@@ -611,3 +613,221 @@ class TestFollowDistanceDial(unittest.TestCase):
     from opendbc.can import CANDefine
     dv = CANDefine("tesla_can").dv["STW_ACTN_RQ"]["DTR_Dist_Rq"]
     self.assertEqual({raw: f"ACC_DIST_{n}" for raw, n in FOLLOW_DISTANCE.items()}, {k: v for k, v in dv.items() if v != "SNA"})
+
+
+class TestBodyInfo(unittest.TestCase):
+  # laid out like a Model S HW1's (2026-12-21): outside SNA in BODY_R1, so GTW_ESP1 gives it
+  FRAMES = {
+    0x283: "00000000005c00ff",  # BODY_R1, cabin 23 C
+    0x208: "002d000000000000",  # GTW_ESP1, -17.5 C
+  }
+
+  def setUp(self):
+    self.cp_chassis = CANParser("tesla_can", BodyInfo.get_messages(), 0)
+    self.cp_pt = CANParser("tesla_can", [("DI_torque1", math.nan)], 0)
+    self.packer = CANPacker("tesla_can")
+    self.t = 1_000_000_000
+
+  def _copy(self, frames, dt=0.01):
+    self.t += int(dt * 1e9)
+    msgs = [(addr, bytes.fromhex(dat) if isinstance(dat, str) else dat, 0) for addr, dat in frames]
+    self.cp_chassis.update([(self.t, msgs)])
+    self.cp_pt.update([(self.t, msgs)])
+
+  def _pack(self, name, values):
+    addr, dat, _ = self.packer.make_can_msg(name, 0, values)
+    return addr, dat
+
+  def _body(self, info=None):
+    body = CarStateSP_().body
+    (info or BodyInfo()).update(body, self.cp_chassis, self.cp_pt)
+    return body
+
+  def test_nothing_received(self):
+    body = self._body()
+    self.assertTrue(body.valid)
+    for name in ("cabinTemp", "outsideTemp", "accelPedal", "motorTorque", "motorRpm", "brakeStroke"):
+      self.assertTrue(math.isnan(getattr(body, name)), name)
+    self.assertFalse(body.configValid)
+    self.assertEqual(([], [], 0), (body.parkSensorsFront, body.parkSensorsRear, body.screenHeight))
+
+  def test_temperatures(self):
+    self._copy([(0x283, self.FRAMES[0x283]), (0x208, self.FRAMES[0x208])])
+    body = self._body()
+    self.assertAlmostEqual(23., body.cabinTemp)
+    self.assertAlmostEqual(-17.5, body.outsideTemp)
+    self._copy([self._pack("BODY_R1", {"AirTemp_Insd": 21.5, "AirTemp_Outsd": 4.})])
+    self.assertAlmostEqual(4., self._body().outsideTemp)
+
+  def test_temperatures_sna_and_stale(self):
+    self._copy([self._pack("BODY_R1", {"AirTemp_Insd": 63.75, "AirTemp_Outsd": 87.5}), self._pack("GTW_ESP1", {"GTW_ambientTemperature": 87.5})])
+    body = self._body()
+    self.assertTrue(math.isnan(body.cabinTemp) and math.isnan(body.outsideTemp))
+    self._copy([self._pack("BODY_R1", {"AirTemp_Insd": 20.})])
+    self._copy([], dt=6.)
+    self.assertTrue(math.isnan(self._body().cabinTemp))
+
+  def test_pedal_and_motor(self):
+    self._copy([self._pack("DI_torque1", {"DI_pedalPos": 40., "DI_torqueMotor": -20.5, "DI_motorRPM": 3200})])
+    body = self._body()
+    self.assertAlmostEqual(0.4, body.accelPedal, places=3)
+    self.assertEqual((-20.5, 3200.), (body.motorTorque, body.motorRpm))
+    self._copy([self._pack("DI_torque1", {"DI_pedalPos": 102., "DI_torqueMotor": -1024., "DI_motorRPM": -32768})])
+    body = self._body()
+    self.assertTrue(math.isnan(body.accelPedal) and math.isnan(body.motorTorque) and math.isnan(body.motorRpm))
+
+  def test_brake_stroke(self):
+    self._copy([self._pack("IBST_status", {"IBST_brakeInputStroke": 12.9})])
+    self.assertAlmostEqual(12.9, self._body().brakeStroke, places=1)
+    self._copy([self._pack("IBST_status", {"IBST_brakeInputStroke": -0.5})])
+    self.assertEqual(0., self._body().brakeStroke)
+
+  def test_configuration(self):
+    self._copy([self._pack("GTW_carConfig", {"GTW_airSuspensionInstalled": 1, "GTW_fourWheelDrive": 0, "GTW_rhd": 0, "GTW_country": 0x4348})])
+    body = self._body()
+    self.assertTrue(body.configValid and body.airSuspension)
+    self.assertFalse(body.dualMotor or body.rightHandDrive)
+    self.assertEqual("CH", body.country)
+    self.assertEqual(("GB", ""), (country_code(0x4742), country_code(0)))
+
+  def test_parking_sensors_left_to_right(self):
+    sides = ("LeftCorner", "Left", "LeftCenter", "RightCenter", "Right", "RightCorner")
+    front = {f"PARK_sdiFront{s}": 500 for s in sides}
+    rear = {f"PARK_sdiRear{s}": 500 for s in sides}
+    front["PARK_sdiFrontLeftCorner"] = 100
+    rear["PARK_sdiRearRightCorner"] = 199
+    self._copy([self._pack("PARK_sdiFront", front), self._pack("PARK_sdiRear", rear)])
+    body = self._body()
+    self.assertEqual([100, 500, 500, 500, 500, 500], body.parkSensorsFront)
+    self.assertEqual([500, 500, 500, 500, 500, 199], body.parkSensorsRear)
+
+  def test_ride_height_tap_is_kept(self):
+    info = BodyInfo()
+    self._copy([self._pack("UI_rideHeightRequest", {"UI_rideHeightByte0": 0x40})])
+    self.assertEqual(0, self._body(info).screenHeight)
+    self._copy([self._pack("UI_rideHeightRequest", {"UI_rideHeightByte0": 0x44})])
+    self.assertEqual(4, self._body(info).screenHeight)
+    self._copy([self._pack("UI_rideHeightRequest", {"UI_rideHeightByte0": 0x40})])
+    self.assertEqual(4, self._body(info).screenHeight)
+    self.assertEqual([0, 1, 2, 3, 4, 0, 0, 0, 0], [picked_height(b) for b in (0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x00, 0x47, 0xC1)])
+
+
+class TestAutoHeight(unittest.TestCase):
+  REAL = bytes.fromhex("405b306844038000")
+  G = CarState.GearShifter
+
+  def setUp(self):
+    self.ah = AutoHeight()
+    self.copies_sent = []
+
+  def _run(self, gear, frames=1, v=0., gas=False, engaged=False, screen_frame=REAL, age=0.05, screen_first_bytes=None, park=1, drive=2):
+    for _ in range(frames):
+      self.copies_sent += self.ah.update(gear, v, gas, engaged, screen_frame, age, screen_first_bytes or [], park, drive)
+
+  def test_no_request_on_start_in_park(self):
+    self._run(self.G.park, 300)
+    self.assertEqual([], self.copies_sent)
+
+  def test_park_burst(self):
+    self._run(self.G.drive, 10)
+    self._run(self.G.park, 400)
+    self.assertEqual(REQUEST_COPIES, len(self.copies_sent))
+    self.assertTrue(all(addr == 0x308 and dat == bytes([0x41]) + self.REAL[1:] and bus == 0 for addr, dat, bus in self.copies_sent))
+    self.assertIn("Asked for Low after the shift into Park", self.ah.result)
+    self.assertEqual(1, self.ah.height)
+
+  def test_burst_is_50hz(self):
+    self._run(self.G.drive)
+    self._run(self.G.park, 20)
+    self.assertEqual(10, len(self.copies_sent))
+
+  def test_drive_burst_from_park(self):
+    self._run(self.G.park, 10)
+    self._run(self.G.drive, 400)
+    self.assertEqual(REQUEST_COPIES, len(self.copies_sent))
+    self.assertTrue(all(dat[0] == 0x42 for _, dat, _ in self.copies_sent))
+
+  def test_drive_not_after_reverse_or_moving(self):
+    self._run(self.G.park, 10)
+    self._run(self.G.reverse, 10)
+    self._run(self.G.drive, 300)
+    self.assertEqual([], self.copies_sent)
+    self.setUp()
+    self._run(self.G.park, 10)
+    self._run(self.G.neutral, 10, v=1.)
+    self._run(self.G.drive, 300)
+    self.assertEqual([], self.copies_sent)
+
+  def test_neutral_keeps_drive_armed(self):
+    self._run(self.G.park, 10)
+    self._run(self.G.neutral, 50)
+    self._run(self.G.drive, 300)
+    self.assertEqual(REQUEST_COPIES, len(self.copies_sent))
+
+  def test_skipped(self):
+    for kwargs in ({"engaged": True}, {"v": 0.5}, {"gas": True}, {"screen_frame": None}, {"age": 1.},
+                   {"screen_frame": bytes.fromhex("425b306844038000")}, {"screen_first_bytes": [0x43]}, {"drive": 0}):
+      with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
+        self.setUp()
+        self._run(self.G.park, 10)
+        self._run(self.G.drive, 300, **kwargs)
+        self.assertEqual([], self.copies_sent)
+        self.assertIn("Shift into Drive", self.ah.result)
+
+  def test_gas_only_matters_in_drive(self):
+    self._run(self.G.drive)
+    self._run(self.G.park, 300, gas=True)
+    self.assertEqual(REQUEST_COPIES, len(self.copies_sent))
+
+  def test_stops(self):
+    for gear, kwargs, why in ((self.G.reverse, {}, "left Park"), (self.G.park, {"screen_first_bytes": [0x42]}, "driver picked"),
+                              (self.G.park, {"engaged": True}, "engaged"), (self.G.park, {"v": 0.3}, "moved"),
+                              (self.G.park, {"age": 1.}, "went missing")):
+      with self.subTest(why=why):
+        self.setUp()
+        self._run(self.G.drive)
+        self._run(self.G.park, 20)
+        n = len(self.copies_sent)
+        self._run(gear, 300, **kwargs)
+        self.assertEqual(n, len(self.copies_sent))
+        self.assertIn(why, self.ah.result)
+
+  def test_gas_stops_drive_burst(self):
+    self._run(self.G.park)
+    self._run(self.G.drive, 20)
+    n = len(self.copies_sent)
+    self._run(self.G.drive, 300, gas=True)
+    self.assertEqual(n, len(self.copies_sent))
+    self.assertIn("accelerator", self.ah.result)
+
+  def test_first_known_gear_is_no_shift(self):
+    self._run(self.G.unknown, 10)
+    self._run(self.G.park, 10)
+    self.assertEqual([], self.copies_sent)
+
+  def test_heights_from_params(self):
+    P = SimpleNamespace
+    self.assertEqual((1, 2), heights_from_params([]))
+    self.assertEqual((3, 0), heights_from_params([P(key="TeslaAutoHeightPark", value=b"3"), P(key="TeslaAutoHeightDrive", value=b"0")]))
+    self.assertEqual((1, 2), heights_from_params([P(key="TeslaAutoHeightPark", value=b"7"), P(key="TeslaAutoHeightDrive", value=b"x")]))
+
+
+class TestAutoHeightController(unittest.TestCase):
+  def _interface(self, flags):
+    CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_S_HW1)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_S_HW1)
+    CP_SP.flags |= flags
+    return CarInterface(CP, CP_SP)
+
+  def test_only_with_the_flag(self):
+    self.assertIsNone(self._interface(TeslaFlagsSP.MADS_STALK).CC.auto_height)
+    self.assertIsNotNone(self._interface(TeslaFlagsSP.MADS_STALK | TeslaFlagsSP.AUTO_HEIGHT).CC.auto_height)
+
+  def test_status_reaches_car_state(self):
+    from opendbc.car import structs
+    CI = self._interface(TeslaFlagsSP.MADS_STALK | TeslaFlagsSP.AUTO_HEIGHT)
+    CI.update([(1_000_000_000, [])])
+    CI.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 1_000_000_000)
+    _, cs_sp = CI.update([(1_010_000_000, [])])
+    self.assertTrue(cs_sp.body.autoHeightEnabled)
+    self.assertEqual("Waiting for a shift", cs_sp.body.autoHeightResult)

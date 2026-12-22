@@ -11,6 +11,7 @@ from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
 from opendbc.sunnypilot.car.tesla.set_speed_follow import SetSpeedFollowController
 from opendbc.sunnypilot.car.tesla.ap_status_relay import ApStatusRelay
 from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AutopilotOffRelay
+from opendbc.sunnypilot.car.tesla.auto_height import AutoHeight, heights_from_params
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
@@ -51,6 +52,8 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     if CP.carFingerprint in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       self.ap_status_relay = ApStatusRelay(CANPacker(dbc_names[Bus.party]))
       self.autopilot_off_relay = AutopilotOffRelay(CANPacker(dbc_names[Bus.party]))
+
+    self.auto_height = AutoHeight() if CP_SP.flags & TeslaFlagsSP.AUTO_HEIGHT else None
 
   def update(self, CC, CC_SP, CS, now_nanos):
     CoopSteeringCarController.update_coop_steering(self, self.CP_SP)
@@ -107,6 +110,14 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     # No "Autopilot is disabled" on the cluster for a double stalk pull (HW1)
     if self.autopilot_off_relay is not None:
       can_sends.extend(self.autopilot_off_relay.update(CS, CC.enabled or CC.latActive))
+
+    # The air suspension's height on the shifts into Park and Drive (HW1)
+    if self.auto_height is not None:
+      park_height, drive_height = heights_from_params(CC_SP.params)
+      engaged = CC.enabled or CC.latActive or CC_SP.mads.enabled
+      can_sends.extend(self.auto_height.update(CS.out.gearShifter, CS.out.vEgo, CS.out.gasPressed, engaged, CS.height_screen_frame,
+                                               CS.height_screen_age_s, CS.height_screen_first_bytes, park_height, drive_height))
+      CS.auto_height_status = (True, self.auto_height.height, self.auto_height.result)
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()
