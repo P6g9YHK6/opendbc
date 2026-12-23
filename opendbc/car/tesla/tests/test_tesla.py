@@ -883,11 +883,13 @@ class TestSteerHandover(unittest.TestCase):
 
 
 class TestSteerHandoverController(unittest.TestCase):
-  def _controller(self, car):
+  def _controller(self, car, coop=True):
     from opendbc.car import structs
     CP = CarInterface.get_non_essential_params(car)
     CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
     CP_SP.flags |= TeslaFlagsSP.MADS_STALK
+    if coop:
+      CP_SP.flags |= TeslaFlagsSP.COOP_STEERING
     CI = CarInterface(CP, CP_SP)
     CI.update([(1_000_000_000, [])])
     return CI, structs
@@ -927,3 +929,10 @@ class TestSteerHandoverController(unittest.TestCase):
   def test_other_teslas_unchanged(self):
     CI, _ = self._controller(CAR.TESLA_MODEL_S_HW2)
     self.assertIsNone(CI.CC.steer_handover)
+
+  def test_hw1_setting_off_steers_as_before(self):
+    CI, structs = self._controller(CAR.TESLA_MODEL_S_HW1, coop=False)
+    self.assertIsNone(CI.CC.steer_handover)
+    self._drive(CI, structs, 40, False, 0.0)
+    sent = self._drive(CI, structs, 4, True, 30.0)[::2]
+    self.assertEqual(5.0, sent[0])  # the full rate step from the first frame

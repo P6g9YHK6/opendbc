@@ -54,7 +54,9 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     if CP.carFingerprint in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
       self.ap_status_relay = ApStatusRelay(CANPacker(dbc_names[Bus.party]))
       self.autopilot_off_relay = AutopilotOffRelay(CANPacker(dbc_names[Bus.party]))
-      self.steer_handover = SteerHandover()
+      # on HW1 the Cooperative Steering setting means this: ease in on engage, give the wheel back on a firm push
+      if CP_SP.flags & TeslaFlagsSP.COOP_STEERING:
+        self.steer_handover = SteerHandover()
 
     self.auto_height = AutoHeight() if CP_SP.flags & TeslaFlagsSP.AUTO_HEIGHT else None
 
