@@ -28,6 +28,7 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     CoopSteeringCarController.__init__(self)
     self.apply_angle_last = 0
+    self.steer_active = False  # the last steering command was active
     self.packer = CANPacker(dbc_names[Bus.party])
     self.tesla_can = TeslaCAN(CP, self.packer)
 
@@ -76,6 +77,7 @@ class CarController(CarControllerBase, CoopSteeringCarController):
       if self.steer_handover is not None:
         steer_allowed, rate_share = self.steer_handover.update(lat_active, CS.out.steeringTorque)
         steer_active = lat_active and steer_allowed
+      self.steer_active = steer_active
 
       # Angular rate limit based on speed
       angle_last = self.apply_angle_last
@@ -121,9 +123,9 @@ class CarController(CarControllerBase, CoopSteeringCarController):
     if self.set_speed_follow is not None:
       can_sends.extend(self.set_speed_follow.update(CC_SP.intelligentCruiseButtonManagement, CS))
 
-    # No side collision alarm on the cluster for openpilot's own steering (HW1)
+    # No side collision alarm on the cluster for openpilot's own steering (HW1), but keep it while the driver has the wheel
     if self.ap_status_relay is not None:
-      can_sends.extend(self.ap_status_relay.update(CS, lat_active))
+      can_sends.extend(self.ap_status_relay.update(CS, lat_active and self.steer_active))
 
     # No "Autopilot is disabled" on the cluster for a double stalk pull (HW1)
     if self.autopilot_off_relay is not None:

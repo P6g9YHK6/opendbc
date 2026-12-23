@@ -936,3 +936,44 @@ class TestSteerHandoverController(unittest.TestCase):
     self._drive(CI, structs, 40, False, 0.0)
     sent = self._drive(CI, structs, 4, True, 30.0)[::2]
     self.assertEqual(5.0, sent[0])  # the full rate step from the first frame
+
+  def _warnings(self, CI, structs, frames, lat, torque=0.0, hands=0):
+    """Whether each frame's steering command is active, and whether the ECU's warnings still reach the car."""
+    CC = structs.CarControl(latActive=lat)
+    CI.CS.out.vEgoRaw = CI.CS.out.vEgo = 10.0
+    CI.CS.out.steeringTorque = torque
+    CI.CS.hands_on_level = hands
+    CI.CS.ap_status = dict(TestHW1ApStatus.REAL)  # a side collision and a severe lane departure warning
+    steering, out = False, []
+    for _ in range(frames):
+      CI.CS.ap_status_ts += 1
+      _, can_sends = CI.CC.update(CC.as_reader(), structs.CarControlSP(), CI.CS, 0)
+      sent = {addr: dat for addr, dat, _ in can_sends}
+      if 0x488 in sent:
+        steering = sent[0x488][2] >> 6 == 1
+      side, lane = sent[0x399][4] & 0x3, sent[0x399][4] >> 5
+      self.assertIn((side, lane), ((2, 4), (0, 0)))
+      out.append((steering, (side, lane) == (2, 4)))
+    return out
+
+  def test_hw1_warnings_hidden_only_while_steering(self):
+    for car in (CAR.TESLA_MODEL_S_HW1, CAR.TESLA_MODEL_X_HW1):
+      with self.subTest(car=car):
+        CI, structs = self._controller(car)
+        self.assertEqual({(False, True)}, set(self._warnings(CI, structs, 20, False, torque=1.5)))
+        # engaged with the hands still turning the wheel: waiting, so the driver sees the warnings
+        self.assertEqual({(False, True)}, set(self._warnings(CI, structs, 100, True, torque=1.5)))
+        # quiet hands: steering starts and the warnings go away with it
+        out = self._warnings(CI, structs, 200, True)
+        self.assertEqual({(False, True), (True, False)}, set(out))
+        self.assertEqual((True, False), out[-1])
+        # a firm push: the warnings are back as soon as the wheel is handed over
+        out = self._warnings(CI, structs, 60, True, torque=2.5)
+        self.assertEqual({(False, True), (True, False)}, set(out))
+        self.assertEqual((False, True), out[-1])
+
+  def test_hw1_warnings_with_the_setting_off(self):
+    CI, structs = self._controller(CAR.TESLA_MODEL_S_HW1, coop=False)
+    self.assertEqual({(False, True)}, set(self._warnings(CI, structs, 20, False)))
+    self.assertEqual({(True, False)}, set(self._warnings(CI, structs, 100, True, torque=2.5)))
+    self.assertEqual({(False, True)}, set(self._warnings(CI, structs, 20, True, hands=3)))
