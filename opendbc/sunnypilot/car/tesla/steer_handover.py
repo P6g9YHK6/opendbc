@@ -6,8 +6,9 @@ command went for the model's angle at the full rate while the driver held the wh
 on average under 8 m/s, up to 50). And a firm push was fought for about 3 s until the rack gave in
 at hands level 3. So:
 - steering only starts once the driver's hands are quiet, and then eases in over about a second;
-- a firm push hands the wheel back at once (the command follows the wheel), and steering eases in
-  again once the hands are quiet.
+- a push hands the wheel back at once (the command follows the wheel), and steering eases in
+  again once the hands are quiet. A push is either hard and short or steady and longer: a hand
+  resting on the wheel in a curve is light and brief, and is neither.
 Not steering here means the frame goes out inactive with the measured angle, as when disengaged.
 
 Called once per steering frame (50 Hz).
@@ -15,8 +16,10 @@ Called once per steering frame (50 Hz).
 
 QUIET_TORQUE = 1.0  # Nm, below this the hands are quiet
 QUIET_FRAMES = 15  # 0.3 s of quiet hands before steering starts
-PUSH_TORQUE = 2.5  # Nm, a firm push (2.0 also caught hands resting in curves: 56 give-backs in 74 min of driving)
+PUSH_TORQUE = 2.5  # Nm, a hard push (2.0 also caught hands resting in curves: 56 give-backs in 74 min of driving)
 PUSH_FRAMES = 10  # held for 0.2 s
+STEADY_TORQUE = 1.5  # Nm, a steady push (with only the hard push, the car fought steady pushes about 70% more often)
+STEADY_FRAMES = 30  # held for 0.6 s
 EASE_FRAMES = 50  # 1 s from a gentle start to the normal rate
 EASE_START = 0.05  # share of the normal rate on the first frame
 
@@ -28,6 +31,7 @@ class SteerHandover:
     self.state = self.OFF
     self.quiet_frames = 0
     self.push_frames = 0
+    self.steady_frames = 0
     self.ease_frame = 0
 
   def _rate_share(self) -> float:
@@ -39,6 +43,8 @@ class SteerHandover:
     torque = abs(torque)
     self.quiet_frames = self.quiet_frames + 1 if torque < QUIET_TORQUE else 0
     self.push_frames = self.push_frames + 1 if torque >= PUSH_TORQUE else 0
+    self.steady_frames = self.steady_frames + 1 if torque >= STEADY_TORQUE else 0
+    pushed = self.push_frames >= PUSH_FRAMES or self.steady_frames >= STEADY_FRAMES
 
     if not lat_active:
       self.state = self.OFF
@@ -46,7 +52,7 @@ class SteerHandover:
 
     if self.state == self.OFF:
       self.state = self.WAITING
-    elif self.state in (self.EASING, self.STEERING) and self.push_frames >= PUSH_FRAMES:
+    elif self.state in (self.EASING, self.STEERING) and pushed:
       self.state = self.WAITING
 
     if self.state == self.WAITING:

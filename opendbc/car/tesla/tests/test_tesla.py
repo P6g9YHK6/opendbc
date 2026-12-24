@@ -17,7 +17,7 @@ from opendbc.sunnypilot.car.tesla.autopilot_off_relay import AUTOPILOT_OFF_SIGNA
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 from opendbc.sunnypilot.car.tesla.auto_height import AutoHeight, REQUEST_COPIES, heights_from_params
 from opendbc.sunnypilot.car.tesla.body_info import BodyInfo, country_code, picked_height
-from opendbc.sunnypilot.car.tesla.steer_handover import EASE_FRAMES, EASE_START, PUSH_FRAMES, QUIET_FRAMES, SteerHandover
+from opendbc.sunnypilot.car.tesla.steer_handover import EASE_FRAMES, EASE_START, PUSH_FRAMES, QUIET_FRAMES, STEADY_FRAMES, SteerHandover
 
 Ecu = CarParams.Ecu
 
@@ -872,9 +872,16 @@ class TestSteerHandover(unittest.TestCase):
     self._run(QUIET_FRAMES, lat=False)
     self._run(EASE_FRAMES + 5)
     self.assertTrue(all(steer for steer, _ in self._run(PUSH_FRAMES - 1, torque=3.0)))
-    self.assertTrue(all(steer for steer, _ in self._run(200, torque=1.8)))
-    self.assertTrue(all(steer for steer, _ in self._run(200, torque=2.3)))  # hands resting in a curve
+    self.assertTrue(all(steer for steer, _ in self._run(200, torque=1.2)))  # a hand resting on the wheel
+    self.assertTrue(all(steer for steer, _ in self._run(STEADY_FRAMES - 1, torque=2.3)))  # medium, not long enough
     self.assertEqual((True, 1.0), self.h.update(True, 0.0))
+
+  def test_steady_push_hands_the_wheel_back(self):
+    self._run(QUIET_FRAMES, lat=False)
+    self._run(EASE_FRAMES + 5)
+    out = self._run(STEADY_FRAMES, torque=1.8)
+    self.assertTrue(all(steer for steer, _ in out[:-1]))
+    self.assertFalse(out[-1][0])
 
   def test_disengage_resets(self):
     self._run(QUIET_FRAMES, lat=False)
