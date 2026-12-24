@@ -873,6 +873,7 @@ class TestSteerHandover(unittest.TestCase):
     self._run(EASE_FRAMES + 5)
     self.assertTrue(all(steer for steer, _ in self._run(PUSH_FRAMES - 1, torque=3.0)))
     self.assertTrue(all(steer for steer, _ in self._run(200, torque=1.8)))
+    self.assertTrue(all(steer for steer, _ in self._run(200, torque=2.3)))  # hands resting in a curve
     self.assertEqual((True, 1.0), self.h.update(True, 0.0))
 
   def test_disengage_resets(self):

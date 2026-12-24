@@ -15,7 +15,7 @@ Called once per steering frame (50 Hz).
 
 QUIET_TORQUE = 1.0  # Nm, below this the hands are quiet
 QUIET_FRAMES = 15  # 0.3 s of quiet hands before steering starts
-PUSH_TORQUE = 2.0  # Nm, a firm push
+PUSH_TORQUE = 2.5  # Nm, a firm push (2.0 also caught hands resting in curves: 56 give-backs in 74 min of driving)
 PUSH_FRAMES = 10  # held for 0.2 s
 EASE_FRAMES = 50  # 1 s from a gentle start to the normal rate
 EASE_START = 0.05  # share of the normal rate on the first frame
